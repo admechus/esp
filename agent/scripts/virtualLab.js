@@ -16,7 +16,7 @@ const text = "esp03 synthetic A to B";
 
 // The API wrappers return the requested port (0). Observe the actual bind
 // in this worker, one listener at a time, without releasing the socket.
-async function listen(api, servers) {
+export async function listen(api, servers) {
   const events = channel("tracing:net.server.listen:asyncEnd");
   let address;
   const capture = ({ server }) => { address = server.address(); };
