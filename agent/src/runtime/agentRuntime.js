@@ -336,6 +336,7 @@ function queueSerialPortCommand(port, commandFactory) {
 }
 
 export function createAgentRuntime({ stateDir, agentName } = {}) {
+  let mockTransport;
   const statePaths = createStatePaths(stateDir);
   const relayStatePaths = createRelayStatePaths();
   const runtimeCwd = process.cwd();
@@ -504,8 +505,8 @@ export function createAgentRuntime({ stateDir, agentName } = {}) {
     async sendCommand(commandName, payload = {}, options = {}) {
       const request = createRequest(commandName, payload);
       if (options.mock) {
-        const transport = createMockDongleTransport();
-        return transport.send(request);
+        mockTransport ??= createMockDongleTransport();
+        return mockTransport.send(request);
       }
       if (options.port) {
         return queueSerialPortCommand(options.port, async () => {
