@@ -1,6 +1,24 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
+// Shared by instances in this Agent process. This does not lock other
+// processes, resolve filesystem aliases, or make writes crash-atomic.
+const queues = new Map();
+
+function enqueue(outboxFile, operation) {
+  const key = resolve(outboxFile);
+  const previous = queues.get(key) ?? Promise.resolve();
+  const result = previous.then(operation);
+
+  // Keep the caller's rejection separate from the always-fulfilled queue tail.
+  function release() {
+    if (queues.get(key) === tail) queues.delete(key);
+  }
+  const tail = result.then(release, release);
+  queues.set(key, tail);
+  return result;
+}
+
 function getDefaultOutboxFile() {
   return resolve(process.cwd(), "agent", "state", "outbox-log.json");
 }
@@ -27,7 +45,7 @@ export function createOutboxStore({ outboxFile = getDefaultOutboxFile() } = {}) 
   return {
     outboxFile,
     async listMessages() {
-      const store = await loadStore(outboxFile);
+      const store = await enqueue(outboxFile, () => loadStore(outboxFile));
       return store.messages;
     },
     async getMessage(messageId) {
@@ -35,31 +53,33 @@ export function createOutboxStore({ outboxFile = getDefaultOutboxFile() } = {}) 
       return messages.find((message) => message.messageId === messageId) ?? null;
     },
     async upsertMessage(message) {
-      const store = await loadStore(outboxFile);
-      const now = new Date().toISOString();
-      const normalizedMessage = {
-        ...message,
-        updatedAt: now
-      };
-
-      const existingIndex = store.messages.findIndex((item) => item.messageId === message.messageId);
-      if (existingIndex >= 0) {
-        store.messages[existingIndex] = {
-          ...store.messages[existingIndex],
-          ...normalizedMessage
+      return enqueue(outboxFile, async () => {
+        const store = await loadStore(outboxFile);
+        const now = new Date().toISOString();
+        const normalizedMessage = {
+          ...message,
+          updatedAt: now
         };
-      } else {
-        store.messages.push({
-          ...normalizedMessage,
-          createdAt: now
-        });
-      }
 
-      store.messages.sort((left, right) =>
-        (right.envelopeCreatedAt ?? "").localeCompare(left.envelopeCreatedAt ?? "")
-      );
-      await saveStore(outboxFile, store);
-      return store.messages.find((item) => item.messageId === message.messageId) ?? null;
+        const existingIndex = store.messages.findIndex((item) => item.messageId === message.messageId);
+        if (existingIndex >= 0) {
+          store.messages[existingIndex] = {
+            ...store.messages[existingIndex],
+            ...normalizedMessage
+          };
+        } else {
+          store.messages.push({
+            ...normalizedMessage,
+            createdAt: now
+          });
+        }
+
+        store.messages.sort((left, right) =>
+          (right.envelopeCreatedAt ?? "").localeCompare(left.envelopeCreatedAt ?? "")
+        );
+        await saveStore(outboxFile, store);
+        return store.messages.find((item) => item.messageId === message.messageId) ?? null;
+      });
     }
   };
 }
