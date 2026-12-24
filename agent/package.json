@@ -5,6 +5,7 @@
   "type": "module",
   "description": "PC-side agent scaffold for the ESP messenger prototype.",
   "scripts": {
+    "lab": "node ./scripts/virtualLab.js",
     "list-ports": "node ./src/cli.js list-ports",
     "list-profiles": "node ./src/cli.js list-profiles",
     "ping:mock": "node ./src/cli.js ping --mock",
