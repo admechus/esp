@@ -10,8 +10,10 @@ import { setTimeout as delay } from "node:timers/promises";
 const temp = realpathSync(tmpdir());
 const repo = realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
 assert(temp !== repo && !temp.startsWith(repo + sep));
+const direct = Boolean(process.argv[1] && existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)));
 const mode = process.argv[2];
-assert([undefined, "--inject-failure"].includes(mode));
+if (direct) assert([undefined, "--inject-failure"].includes(mode));
 const interrupt = new AbortController();
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => interrupt.abort(new Error(signal)));
@@ -31,7 +33,7 @@ async function health({ name, url, child }, signal) {
   assert(child.exitCode === null && child.signalCode === null && child.connected);
 }
 
-async function released(port) {
+export async function released(port) {
   const socket = connect({ host: "127.0.0.1", port });
   try {
     await new Promise((resolve, reject) => {
@@ -63,7 +65,7 @@ async function stop(unit, independent = false) {
   console.log(independent ? "Independent SIGTERM" : "Orderly close", name, child.pid, "port released");
 }
 
-async function phase(root, label, previous, victim) {
+export async function phase(root, label, previous, victim, hooks) {
   const units = [];
   const failure = new AbortController();
   const signal = AbortSignal.any([interrupt.signal, failure.signal, AbortSignal.timeout(20000)]);
@@ -104,9 +106,10 @@ async function phase(root, label, previous, victim) {
   try {
     const a = await start("A");
     const b = await start("B");
-    const relay = await start("relay", ["A=" + a.url, "B=" + b.url]);
+    const relay = await start("relay", ["A=" + a.url, "B=" + (hooks ? await hooks.route(b, signal) : b.url)]);
     assert.equal(new Set(units.map(u => u.child.pid)).size, 3);
     assert.equal(new Set(units.map(u => u.port)).size, 3);
+    if (hooks) return await hooks.run({ a, b, relay, signal });
     if (victim) {
       await stop(units.find(u => u.name === victim), true);
       for (const unit of units.filter(u => u.name !== victim)) {
@@ -144,7 +147,9 @@ async function phase(root, label, previous, victim) {
   }
 }
 
-try {
+export { temp, interrupt, get };
+
+if (direct) try {
   for (const victim of [null, "A", "B", "relay"]) {
     interrupt.signal.throwIfAborted();
     const root = mkdtempSync(join(temp, "esp04a-"));

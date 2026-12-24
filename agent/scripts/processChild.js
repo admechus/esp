@@ -27,6 +27,28 @@ const actions = {
     assert(intro.envelope.sender.keyId === recipient);
     return { recipient, path: intro.filePath };
   },
+  async prepare({ recipient, path }) {
+    const sender = (await agent.rememberSelf(mock)).keyId;
+    assert(sender !== recipient);
+    await agent.importEnvelope(path);
+    const saved = await agent.createAndSaveSignedTextEnvelope(text, { ...mock, toKeyId: recipient });
+    assert(saved.locallyVerified && saved.envelope.sender.keyId === sender);
+    return saved.outboxMessage.messageId;
+  },
+  async deliver(remoteUrl) {
+    try {
+      const result = await agent.deliverTransportBundle(remoteUrl, { ...mock, targetAgent: "B" });
+      return result.queued ? "queued" : "delivered";
+    } catch (error) {
+      if (error.cause?.code === "UND_ERR_SOCKET") return "socket closed";
+      throw error;
+    }
+  },
+  async pull(remoteUrl) {
+    const result = await agent.pullPendingFromRelay(remoteUrl);
+    assert(result.pulledCount === 1 && result.deliveredCount === 1 && !result.remainingCount);
+    assert(result.delivered[0].receiptForwarded.length === 1);
+  },
   async send({ recipient, path, remoteUrl }) {
     const sender = (await agent.rememberSelf(mock)).keyId;
     assert(sender !== recipient);
