@@ -1,4 +1,5 @@
 import { generateKeyPairSync, sign } from "node:crypto";
+import { signMockDigest } from "./mockP256.js";
 import { createP256FingerprintHex, createP256KeyId } from "../crypto/p256Identity.js";
 
 function toBase64Url(value) {
@@ -18,6 +19,9 @@ function createMockIdentity() {
     publicKey,
     fingerprintHex,
     keyId,
+    signDigest(digest) {
+      return signMockDigest(keyPair.privateKey, digest).toString("base64");
+    },
     signPayload(payloadBuffer) {
       return sign("sha256", payloadBuffer, keyPair.privateKey).toString("base64");
     }
@@ -111,8 +115,25 @@ export function createMockDongleTransport() {
             fingerprintHex: identity.fingerprintHex,
             publicKeyBase64: identity.publicKey
           };
+        case "SIGN_HASH":
         case "SIGN_BYTES": {
-          const payloadBuffer = Buffer.from(request.payloadBase64 ?? "", "base64");
+          let signatureBase64;
+          if (request.cmd === "SIGN_HASH") {
+            const { id, digestBase64 } = request;
+            if (typeof digestBase64 !== "string") {
+              return { id, ok: false, error: "invalid_request", detail: "Missing digestBase64" };
+            }
+            const digest = Buffer.from(digestBase64, "base64");
+            if (!digest.length || digest.toString("base64") !== digestBase64) {
+              return { id, ok: false, error: "invalid_request", detail: "Could not decode digestBase64" };
+            }
+            if (digest.length !== 32) {
+              return { id, ok: false, error: "invalid_request", detail: "digestBase64 must decode to 32 bytes" };
+            }
+            signatureBase64 = identity.signDigest(digest);
+          } else {
+            signatureBase64 = identity.signPayload(Buffer.from(request.payloadBase64 ?? "", "base64"));
+          }
           return {
             id: request.id,
             ok: true,
@@ -121,7 +142,7 @@ export function createMockDongleTransport() {
             keyId: identity.keyId,
             fingerprintHex: identity.fingerprintHex,
             publicKeyBase64: identity.publicKey,
-            signatureBase64: identity.signPayload(payloadBuffer)
+            signatureBase64
           };
         }
         default:
