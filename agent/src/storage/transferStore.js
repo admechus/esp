@@ -1,6 +1,24 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
+// Shared by instances in this Agent process. This does not lock other
+// processes, resolve filesystem aliases, or make writes crash-atomic.
+const queues = new Map();
+
+function enqueue(transfersFile, operation) {
+  const key = resolve(transfersFile);
+  const previous = queues.get(key) ?? Promise.resolve();
+  const result = previous.then(operation);
+
+  // Keep the caller's rejection separate from the always-fulfilled queue tail.
+  function release() {
+    if (queues.get(key) === tail) queues.delete(key);
+  }
+  const tail = result.then(release, release);
+  queues.set(key, tail);
+  return result;
+}
+
 function getDefaultTransfersFile() {
   return resolve(process.cwd(), "agent", "state", "relay-transfers.json");
 }
@@ -27,39 +45,43 @@ export function createTransferStore({ transfersFile = getDefaultTransfersFile() 
   return {
     transfersFile,
     async listTransfers() {
-      const store = await loadStore(transfersFile);
-      return store.transfers;
+      return enqueue(transfersFile, async () => {
+        const store = await loadStore(transfersFile);
+        return store.transfers;
+      });
     },
     async getTransfer(transferId) {
       const transfers = await this.listTransfers();
       return transfers.find((transfer) => transfer.transferId === transferId) ?? null;
     },
     async upsertTransfer(transfer) {
-      const store = await loadStore(transfersFile);
-      const now = new Date().toISOString();
-      const normalizedTransfer = {
-        ...transfer,
-        updatedAt: now
-      };
-
-      const existingIndex = store.transfers.findIndex((item) => item.transferId === transfer.transferId);
-      if (existingIndex >= 0) {
-        store.transfers[existingIndex] = {
-          ...store.transfers[existingIndex],
-          ...normalizedTransfer
+      return enqueue(transfersFile, async () => {
+        const store = await loadStore(transfersFile);
+        const now = new Date().toISOString();
+        const normalizedTransfer = {
+          ...transfer,
+          updatedAt: now
         };
-      } else {
-        store.transfers.push({
-          ...normalizedTransfer,
-          createdAt: now
-        });
-      }
 
-      store.transfers.sort((left, right) =>
-        (right.receivedAt ?? right.createdAt ?? "").localeCompare(left.receivedAt ?? left.createdAt ?? "")
-      );
-      await saveStore(transfersFile, store);
-      return store.transfers.find((item) => item.transferId === transfer.transferId) ?? null;
+        const existingIndex = store.transfers.findIndex((item) => item.transferId === transfer.transferId);
+        if (existingIndex >= 0) {
+          store.transfers[existingIndex] = {
+            ...store.transfers[existingIndex],
+            ...normalizedTransfer
+          };
+        } else {
+          store.transfers.push({
+            ...normalizedTransfer,
+            createdAt: now
+          });
+        }
+
+        store.transfers.sort((left, right) =>
+          (right.receivedAt ?? right.createdAt ?? "").localeCompare(left.receivedAt ?? left.createdAt ?? "")
+        );
+        await saveStore(transfersFile, store);
+        return store.transfers.find((item) => item.transferId === transfer.transferId) ?? null;
+      });
     }
   };
 }
