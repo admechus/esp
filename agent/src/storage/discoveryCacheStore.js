@@ -1,5 +1,23 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
+
+// Shared by instances in this Agent process. This does not lock other
+// processes, resolve filesystem aliases, or make writes crash-atomic.
+const queues = new Map();
+
+function enqueue(cacheFile, operation) {
+  const key = resolve(cacheFile);
+  const previous = queues.get(key) ?? Promise.resolve();
+  const result = previous.then(operation);
+
+  // Keep the caller's rejection separate from the always-fulfilled queue tail.
+  function release() {
+    if (queues.get(key) === tail) queues.delete(key);
+  }
+  const tail = result.then(release, release);
+  queues.set(key, tail);
+  return result;
+}
 
 async function loadStore(cacheFile) {
   try {
@@ -23,21 +41,25 @@ export function createDiscoveryCacheStore({ cacheFile, maxSnapshots = 12 }) {
   return {
     cacheFile,
     async listSnapshots() {
-      const store = await loadStore(cacheFile);
-      return store.snapshots;
+      return enqueue(cacheFile, async () => {
+        const store = await loadStore(cacheFile);
+        return store.snapshots;
+      });
     },
     async getLatestSnapshot() {
       const snapshots = await this.listSnapshots();
       return snapshots[0] ?? null;
     },
     async saveSnapshot(snapshot) {
-      const store = await loadStore(cacheFile);
-      store.snapshots.unshift(snapshot);
-      store.snapshots = store.snapshots
-        .sort((left, right) => (right.generatedAt ?? "").localeCompare(left.generatedAt ?? ""))
-        .slice(0, maxSnapshots);
-      await saveStore(cacheFile, store);
-      return snapshot;
+      return enqueue(cacheFile, async () => {
+        const store = await loadStore(cacheFile);
+        store.snapshots.unshift(snapshot);
+        store.snapshots = store.snapshots
+          .sort((left, right) => (right.generatedAt ?? "").localeCompare(left.generatedAt ?? ""))
+          .slice(0, maxSnapshots);
+        await saveStore(cacheFile, store);
+        return snapshot;
+      });
     }
   };
 }
