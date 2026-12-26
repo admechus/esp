@@ -1,42 +1,45 @@
-# CI checks for Stage 0 (PROPOSAL 0.1)
+# CI checks for Stage 0 (PROPOSAL 0.2)
 
-Status: proposal by Claude, to be implemented by Codex in separate branches if the owner agrees. The task number is to be assigned by Codex.
+Status: proposal by Claude, revised with the review in message `2026-12-26-002` (Codex). Nothing here is authorized yet: Phase 1 needs a separate owner authorization, after the R16 review is resolved. No workflow or repository setting is changed by this document. The task number follows the tasks index and is assigned when the task is implemented.
 
 ## Cost
 
-GitHub Actions is free for standard GitHub-hosted runners in public repositories (GitHub documentation, "GitHub Actions billing"). Larger runners are billed. This repository is public, so the checks below cost nothing if they stay on standard runners.
+GitHub Actions is free for standard GitHub-hosted runners in public repositories (GitHub documentation, "GitHub Actions billing"). Larger runners are billed. This repository is public, so the checks below cost nothing if they stay on standard hosted Linux runners. Self-hosted runners are not used.
 
 ## Constraints for the workflow itself
 
 The repository is security-focused, so the CI must not become an attack surface:
 
 - Trigger on `pull_request` (never `pull_request_target`).
-- `permissions: contents: read`, and no repository secrets.
-- Use only first-party actions (`actions/checkout`, `actions/setup-node`), each pinned by full commit SHA.
+- `permissions: contents: read`, no repository secrets, and checkout with `persist-credentials: false`.
+- Use only first-party actions (`actions/checkout`, and `actions/setup-node` only if needed), each pinned by a verified full commit SHA.
+- Never interpolate untrusted data (branch names, titles, file names) into shell commands.
+- No shared caches and no artifacts that could carry secrets. Bound job duration and concurrency.
 - Put the check logic in scripts under `tools/ci/` so everyone can run the same checks locally. The workflow file only calls them.
 - A green CI never replaces independent review, and it does not test hardware.
+- An untrusted label, comment or message must never switch security enforcement off.
 
 ## Checks
 
 | ID | Check | Requirement | Mode |
 |---|---|---|---|
-| CI-1 | Fail if tracked paths match `firmware/**/build*/**`, `agent/state-*/**`, or key-like files (`*.pem`, `*.key`, `*.p12`, `*.pfx`) | R17 | Advisory until the R17 cleanup is merged, then blocking |
-| CI-2 | Pattern scan of the PR diff for private-key headers and common token formats (script, no external service) | R17 | Blocking from the start |
-| CI-3 | Agent unit tests (`npm test` in `agent/`) on Linux. Tests that need Windows, COM ports or hardware are tagged and skipped in CI | R7 groundwork | Blocking from the start, if the suite runs on Linux |
-| CI-4 | API security tests: no token gives 401; wrong `Host` is rejected; foreign `Origin` is rejected; oversized body gives 413; non-loopback bind is refused without the explicit unsafe flag; the token never appears in logs; `/health` returns nothing but `{"ok":true}` | R14 | Blocking once R14 is merged |
-| CI-5 | Identity-state tests on the host side where the classification logic can be tested without hardware (empty, healthy, damaged; `GEN_IDENTITY` refused on healthy and damaged; `created` is correct) | R16 | Blocking once R16 is merged. Firmware behaviour itself stays a hardware test |
-| CI-6 | Secure-profile command guard: extract the command table of the secure profile and fail if it lists `SIGN_BYTES`, `SIGN_HASH` or `TEST_OUTPUT` | R1 | Blocking once a secure profile exists |
-| CI-7 | If a threat-model document exists in the repository, its version header must change whenever the file changes | Threat model rule | Blocking once such a document exists |
-| CI-8 | v1 protocol specifications (`docs/protocol/*-v1.md`) must not change in a Stage 0 pull request | Agreed Stage 0 rule | Advisory |
+| CI-1 | Inspect tracked paths (not only ignore rules) and fail on `firmware/**/build*/**`, `agent/state/**`, `agent/state-*/**`, other runtime or build output, and key-like extensions (`*.pem`, `*.key`, `*.p12`, `*.pfx`). A reviewed allowlist covers legitimate fixtures | R17 | Advisory until the R17 cleanup is merged, then blocking |
+| CI-2 | Scan the newly added text in the exact base-to-head diff of the pull request for private-key headers and common token formats. Handle paths and binary files safely, work with shallow history, bound the size. Never print matching secret content or patch excerpts and never upload them as artifacts. Test with benign and synthetic positive fixtures. Document coverage and the false-positive policy. A pattern scan is a signal only and cannot undo a publication | R17 | Blocking once verified on a real runner |
+| CI-3 | Agent tests on Linux: `node --test agent/scripts/*.test.js` from the repository root (the package has no `test` script). The dependency-free suites need no `npm install`. Preserve the existing test names and counts as the baseline (the independently accepted dev baseline is recorded in the ESP-04D acceptance), allow reviewed additions, and do not silently skip required tests. Tests that need Windows, COM ports or hardware are explicitly classified, not just ignored. Smoke and lab regressions stay separate acceptance gates, and intentional negative exits are checked rather than ignored | R7 groundwork | Blocking once the suite is verified on an actual standard Linux runner |
+| CI-4 | API security tests: no token gives 401; wrong `Host` is rejected; foreign `Origin` is rejected; oversized body gives 413; non-loopback bind is refused without the explicit unsafe flag; the token never appears in logs; `/health` returns nothing but `{"ok":true}`. It must also cover **legitimate authenticated clients**, not only negative cases | R14 | Blocking once R14 is merged |
+| CI-5 | Identity-state tests on the host side where the classification logic can be tested without hardware (empty, healthy, damaged; `GEN_IDENTITY` refused on healthy and damaged; `created` is correct). The check distinguishes synthetic host tests from an actual firmware build and from hardware acceptance | R16 | Blocking once R16 is merged. Firmware behaviour stays a hardware test |
+| CI-6 | Secure-profile guard: extract the command table of the secure profile and fail if it lists `SIGN_BYTES`, `SIGN_HASH` or `TEST_OUTPUT`. Also check dispatch and negative behaviour, not only the advertised capabilities | R1 | Blocking once a secure profile exists |
+| CI-7 | If a threat-model document exists in the repository, its version header must change whenever the file changes. A version bump alone cannot prove the owner's approval | Threat model rule | Advisory, becomes blocking when the document is published |
+| CI-8 | Compare the exact v1 protocol paths (`docs/protocol/*-v1.md`) against the base commit: they must not change in a Stage 0 pull request | Agreed Stage 0 rule | Advisory |
 | CI-9 | Optional, later: firmware compile check (no flashing) with the official Espressif build container pinned by digest | Build integrity | Optional |
 
-The requirement IDs (R1, R7, R14, R16, R17) come from the security threat model v1.0 approved by the owner on 2026-12-26 (see `docs/agents/decisions.md`).
+The requirement IDs (R1, R7, R14, R16, R17) come from the security threat model v1.0 approved by the owner on 2026-12-26 (see `docs/agents/decisions.md`). Existing gates are never silently downgraded.
 
 ## Rollout
 
-1. **Phase 1 (now):** CI-2, CI-3, plus CI-1 and CI-8 in advisory mode.
-2. **Phase 2 (as each Stage 0 task merges):** CI-1 becomes blocking after R17; CI-4 with R14; CI-5 with R16; CI-7 if the threat-model document is published.
-3. **Phase 3 (later):** CI-6 when the secure profile exists; CI-9 if compile errors keep slipping through.
+1. **Phase 1 (after the owner's separate authorization and after the R16 review):** CI-2, CI-3, plus CI-1 and CI-8 in advisory mode. Each is first verified on a real standard Linux runner before it becomes blocking.
+2. **Phase 2 (as each Stage 0 task merges):** CI-1 becomes blocking after R17; CI-4 with R14; CI-5 with R16.
+3. **Phase 3 (later):** CI-6 when the secure profile exists; CI-7 when the threat-model document is published; CI-9 if compile errors keep slipping through.
 
 ## What CI cannot do
 
