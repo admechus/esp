@@ -8,6 +8,7 @@
     "lab": "node ./scripts/virtualLab.js",
     "lab:process": "node ./scripts/processLab.js",
     "lab:fault": "node ./scripts/faultLab.js",
+    "lab:consistency": "node ./scripts/consistencyLab.js",
     "list-ports": "node ./src/cli.js list-ports",
     "list-profiles": "node ./src/cli.js list-profiles",
     "ping:mock": "node ./src/cli.js ping --mock",
