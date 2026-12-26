@@ -32,6 +32,7 @@
 #define CONSOLE_UART UART_NUM_0
 #define CONSOLE_BAUD_RATE 115200
 
+static bool nvs_ready;
 static const char *TAG = "host_identity";
 static char s_line_buffer[INPUT_BUFFER_SIZE];
 static char s_rx_buffer[64];
@@ -294,43 +295,22 @@ static esp_err_t build_identity_labels(const identity_record_t *identity, char *
     return ESP_OK;
 }
 
+#include "identity_nvs.h"
+
 static esp_err_t load_identity(identity_record_t *identity)
 {
-    nvs_handle_t handle;
-    size_t private_length = sizeof(identity->private_key);
-    size_t public_length = sizeof(identity->public_key);
-
-    memset(identity, 0, sizeof(*identity));
-
-    esp_err_t err = nvs_open(IDENTITY_NAMESPACE, NVS_READONLY, &handle);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        return ESP_ERR_NOT_FOUND;
-    }
-    ESP_RETURN_ON_ERROR(err, TAG, "Failed to open NVS namespace");
-
-    err = nvs_get_blob(handle, IDENTITY_PRIVATE_KEY, identity->private_key, &private_length);
-    if (err == ESP_OK) {
-        err = nvs_get_blob(handle, IDENTITY_PUBLIC_KEY, identity->public_key, &public_length);
-    }
-    nvs_close(handle);
-
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        return ESP_ERR_NOT_FOUND;
-    }
-    ESP_RETURN_ON_ERROR(err, TAG, "Failed to load identity from NVS");
-
-    if (private_length != sizeof(identity->private_key) || public_length != sizeof(identity->public_key)) {
-        return ESP_ERR_INVALID_SIZE;
-    }
-
-    identity->present = true;
-    return ESP_OK;
+    esp_err_t status = inspect_identity(identity);
+    return status == ESP_OK && !identity->present ? ESP_ERR_NOT_FOUND : status;
 }
 
 static esp_err_t store_identity(const identity_record_t *identity)
 {
     nvs_handle_t handle;
 
+    // A failed write or commit can leave a partial or non-durable pair.
+    // Require a fresh boot and inspection before using that state.
+    identity_write_uncertain = true;
+    identity_namespace_seen = true;
     esp_err_t err = nvs_open(IDENTITY_NAMESPACE, NVS_READWRITE, &handle);
     ESP_RETURN_ON_ERROR(err, TAG, "Failed to open identity namespace for write");
 
@@ -344,6 +324,7 @@ static esp_err_t store_identity(const identity_record_t *identity)
     nvs_close(handle);
 
     ESP_RETURN_ON_ERROR(err, TAG, "Failed to store identity in NVS");
+    identity_write_uncertain = false;
     return ESP_OK;
 }
 
@@ -405,25 +386,6 @@ cleanup:
     return err;
 }
 
-static esp_err_t ensure_identity(identity_record_t *identity, bool *created)
-{
-    esp_err_t err = load_identity(identity);
-    if (err == ESP_OK) {
-        *created = false;
-        return ESP_OK;
-    }
-
-    if (err != ESP_ERR_NOT_FOUND) {
-        return err;
-    }
-
-    err = generate_identity(identity);
-    if (err == ESP_OK) {
-        *created = true;
-    }
-    return err;
-}
-
 static void send_identity_response(int request_id, bool created, const identity_record_t *identity)
 {
     cJSON *root = cJSON_CreateObject();
@@ -467,15 +429,20 @@ static void send_identity_response(int request_id, bool created, const identity_
 static void send_gen_identity_response(int request_id)
 {
     identity_record_t identity;
-    bool created = false;
-
-    esp_err_t err = ensure_identity(&identity, &created);
-    if (err != ESP_OK) {
-        send_error_response(request_id, "identity_error", "Failed to generate or load identity");
+    if (inspect_identity(&identity) != ESP_OK) {
+        send_error_response(request_id, "identity_error", "Could not inspect identity");
+        return;
+    }
+    if (identity.present) {
+        send_error_response(request_id, "identity_exists", "Identity already exists");
+        return;
+    }
+    if (generate_identity(&identity) != ESP_OK) {
+        send_error_response(request_id, "identity_error", "Identity creation failed; storage state uncertain");
         return;
     }
 
-    send_identity_response(request_id, created, &identity);
+    send_identity_response(request_id, true, &identity);
 }
 
 static void send_public_id_response(int request_id)
@@ -768,16 +735,6 @@ static void init_console_transport(void)
     ESP_ERROR_CHECK(uart_param_config(CONSOLE_UART, &config));
     ESP_ERROR_CHECK(uart_set_pin(CONSOLE_UART, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
     ESP_ERROR_CHECK(uart_flush(CONSOLE_UART));
-}
-
-static void init_storage(void)
-{
-    esp_err_t ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ret = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(ret);
 }
 
 void app_main(void)

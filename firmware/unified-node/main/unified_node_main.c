@@ -153,6 +153,7 @@ static const board_config_t BOARD = {
 };
 #endif
 
+static bool nvs_ready;
 static const char *TAG = NULL;
 
 static esp_err_t write_bytes_all(const char *data, size_t length)
@@ -397,6 +398,9 @@ static blind_tft_result_t blind_tft_result_from_preset_index(int preset_index)
 
 static esp_err_t load_learned_host_display_preset(int *preset_index)
 {
+    if (!nvs_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
     nvs_handle_t nvs = 0;
     esp_err_t result = nvs_open(HARDWARE_NAMESPACE, NVS_READONLY, &nvs);
     if (result == ESP_ERR_NVS_NOT_FOUND) {
@@ -417,6 +421,9 @@ static esp_err_t load_learned_host_display_preset(int *preset_index)
 
 static esp_err_t save_learned_host_display_preset(int preset_index)
 {
+    if (!nvs_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
     nvs_handle_t nvs = 0;
     esp_err_t result = nvs_open(HARDWARE_NAMESPACE, NVS_READWRITE, &nvs);
     ESP_RETURN_ON_ERROR(result, TAG, "Failed to open hardware namespace");
@@ -431,6 +438,9 @@ static esp_err_t save_learned_host_display_preset(int preset_index)
 
 static esp_err_t clear_learned_host_display_preset(void)
 {
+    if (!nvs_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
     nvs_handle_t nvs = 0;
     esp_err_t result = nvs_open(HARDWARE_NAMESPACE, NVS_READWRITE, &nvs);
     if (result == ESP_ERR_NVS_NOT_FOUND) {
@@ -2789,52 +2799,20 @@ static esp_err_t build_identity_labels(const identity_record_t *identity, char *
     return ESP_OK;
 }
 
+#include "identity_nvs.h"
+
 static esp_err_t load_identity(identity_record_t *identity)
 {
-    nvs_handle_t nvs = 0;
-    esp_err_t result = nvs_open(IDENTITY_NAMESPACE, NVS_READONLY, &nvs);
-    if (result == ESP_ERR_NVS_NOT_FOUND) {
-        identity->present = false;
-        return ESP_OK;
-    }
-    ESP_RETURN_ON_ERROR(result, TAG, "Failed to open identity namespace");
-
-    size_t private_key_length = sizeof(identity->private_key);
-    size_t public_key_length = sizeof(identity->public_key);
-
-    result = nvs_get_blob(nvs, IDENTITY_PRIVATE_KEY, identity->private_key, &private_key_length);
-    if (result == ESP_ERR_NVS_NOT_FOUND) {
-        identity->present = false;
-        nvs_close(nvs);
-        return ESP_OK;
-    }
-    if (result != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to read private key: %s", esp_err_to_name(result));
-        goto cleanup;
-    }
-
-    result = nvs_get_blob(nvs, IDENTITY_PUBLIC_KEY, identity->public_key, &public_key_length);
-    if (result != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to read public key: %s", esp_err_to_name(result));
-        goto cleanup;
-    }
-
-    if (private_key_length != sizeof(identity->private_key) || public_key_length != sizeof(identity->public_key)) {
-        result = ESP_FAIL;
-        ESP_LOGE(TAG, "Unexpected key sizes in storage");
-        goto cleanup;
-    }
-
-    identity->present = true;
-
-cleanup:
-    nvs_close(nvs);
-    return result;
+    return inspect_identity(identity);
 }
 
 static esp_err_t save_identity(const identity_record_t *identity)
 {
     nvs_handle_t nvs = 0;
+    // A failed write or commit can leave a partial or non-durable pair.
+    // Require a fresh boot and inspection before using that state.
+    identity_write_uncertain = true;
+    identity_namespace_seen = true;
     esp_err_t result = nvs_open(IDENTITY_NAMESPACE, NVS_READWRITE, &nvs);
     ESP_RETURN_ON_ERROR(result, TAG, "Failed to open identity namespace");
 
@@ -2851,6 +2829,7 @@ static esp_err_t save_identity(const identity_record_t *identity)
     }
 
     result = nvs_commit(nvs);
+    identity_write_uncertain = result != ESP_OK;
     if (result != ESP_OK) {
         ESP_LOGE(TAG, "Failed to commit identity: %s", esp_err_to_name(result));
         goto cleanup;
@@ -2973,19 +2952,18 @@ static void send_public_id_response(int request_id)
 
 static void send_gen_identity_response(int request_id)
 {
-    identity_record_t identity = {0};
-    esp_err_t result = load_identity(&identity);
-    if (result != ESP_OK) {
+    identity_record_t identity;
+    if (inspect_identity(&identity) != ESP_OK) {
         send_error_response(request_id, "storage_error", "Could not inspect identity");
         return;
     }
-
-    if (!identity.present) {
-        result = generate_identity(&identity);
-        if (result != ESP_OK) {
-            send_error_response(request_id, "crypto_error", "Failed to generate identity");
-            return;
-        }
+    if (identity.present) {
+        send_error_response(request_id, "identity_exists", "Identity already exists");
+        return;
+    }
+    if (generate_identity(&identity) != ESP_OK) {
+        send_error_response(request_id, "crypto_error", "Identity creation failed; storage state uncertain");
+        return;
     }
 
     send_identity_response(request_id, &identity, true);
@@ -3279,16 +3257,6 @@ static void init_console_transport(void)
     ESP_ERROR_CHECK(uart_set_pin(CONSOLE_UART, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
     ESP_ERROR_CHECK(uart_flush(CONSOLE_UART));
 #endif
-}
-
-static void init_storage(void)
-{
-    esp_err_t result = nvs_flash_init();
-    if (result == ESP_ERR_NVS_NO_FREE_PAGES || result == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        result = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(result);
 }
 
 void app_main(void)

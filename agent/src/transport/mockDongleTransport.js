@@ -97,13 +97,9 @@ export function createMockDongleTransport() {
         case "GEN_IDENTITY":
           return {
             id: request.id,
-            ok: true,
-            algorithm: "ES256",
-            curve: "P-256",
-            keyId: identity.keyId,
-            fingerprintHex: identity.fingerprintHex,
-            publicKeyBase64: identity.publicKey,
-            created: true
+            ok: false,
+            error: "identity_exists",
+            detail: "Identity already exists"
           };
         case "GET_PUBLIC_ID":
           return {
