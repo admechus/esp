@@ -495,6 +495,9 @@ async function main() {
     }
     case "serve-unified": {
       const isAttachMode = args.senderUrl && args.receiverUrl && args.relayUrl;
+      if (!isAttachMode && (args.senderUrl || args.receiverUrl || args.relayUrl)) {
+        throw Error("All three attached role origins are required");
+      }
       const config = isAttachMode
         ? createUnifiedAttachedConfig({
             host: args.host,

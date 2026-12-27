@@ -1679,13 +1679,11 @@ export function createUnifiedClientServer({
     },
     async close() {
       clients.clear();
-      await lanPresenceListener.stop();
-      await server.close();
-
-      while (embeddedServers.length) {
-        const embeddedServer = embeddedServers.pop();
-        await embeddedServer.close();
-      }
+      const results = await Promise.allSettled([
+        server.close(), ...embeddedServers.splice(0).map(child => child.close()),
+        lanPresenceListener.stop()
+      ]);
+      if (results.some(result => result.status === "rejected")) throw Error("Service cleanup failed");
     }
   };
 }
