@@ -20,6 +20,8 @@ Recorded from the owner's statements in chat, by the assistant named at the end 
 
 - 2026-12-27 **Reported by Codex, not verified by Claude:** R16 (PR #18, accepted head `087adc62`) is merged into `dev`; Codex's PR #20 review passed at head `0f9e28c5`; the owner's order of work is PR #19, then PR #20, then R17. No merge or CI launch is authorized by these entries. Recorded by Claude.
 
+- 2026-12-27 18:16 **Quote:** «1 одобряю / 2 передам / 3 стартуем», answering Claude's three items about the R14 design proposal (message `2026-12-27-004`): (1) approval of the scope split into control routes (token, loopback only, never opened to the network) and peer-facing routes (network listening only with an explicit lab-unsafe flag, no control routes on that listener); (2) the owner will relay the review request to Codex/Dot; (3) start of the R14 implementation task. Scope as applied by Claude: one implementation task for Codex on its own `codex/*` branch; the route classification and the Windows token-file permission question stay open for Codex/Dot to confirm, and the implementer stops and asks if a route fits neither group (message 004, section 2). Approval of the split is not approval of the rest of the proposal beyond what Codex's review accepts. No merge authorization. Recorded by Claude.
+
 ## Not yet decided
 
 - Explicit merge authorization for PR #19, PR #20 and any other pull request into `dev`. Each needs independent review at its final head first (README rule 3). The owner's 2026-12-27 «на всё» is not treated as a merge authorization.
