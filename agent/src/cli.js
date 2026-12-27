@@ -134,6 +134,10 @@ function parseArgs(argv) {
       index += 1;
       continue;
     }
+    if (token === "--supervised") {
+      options.supervised = true;
+      continue;
+    }
     if (token === "--control-ipc") {
       if (!process.send) throw Error("Trusted parent IPC required");
       options.controlIpc = true;
@@ -304,6 +308,10 @@ function parseArgs(argv) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (args.supervised) {
+    if (!args.controlIpc || !process.connected) throw Error("Supervisor required");
+    process.once("disconnect", () => process.exit(1));
+  }
   const credentials = {};
   for (const role of ["sender", "receiver", "relay"]) {
     const prefix = "ESP_" + role.toUpperCase();
@@ -312,7 +320,8 @@ async function main() {
     delete process.env[prefix + "_TOKEN"];
   }
   const provision = args.controlIpc ? (token, origin) => new Promise((resolve, reject) => {
-    process.send({ token, origin }, error => error ? reject(error) : resolve());
+    const role = args.command === "serve" ? args.agentName : args.command === "serve-relay" ? "relay" : "unified";
+    process.send({ token, origin, ...(args.supervised ? { role } : {}) }, error => error ? reject(error) : resolve());
   }) : undefined;
   const runtime = createAgentRuntime({
     stateDir: args.stateDir,

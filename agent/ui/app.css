@@ -570,3 +570,9 @@ input[type="text"]:focus {
     align-items: flex-start;
   }
 }
+
+#access { max-width: min(90vw, 30rem); border: 0; border-radius: 1rem; padding: 1.5rem; color: #14283b; background: white; }
+#access::backdrop { background: #14283bee; }
+#access input { display: block; width: 100%; margin: .5rem 0 1rem; color: #14283b; background: white; }
+#access button, #logout { cursor: pointer; padding: .65rem 1rem; border: 0; border-radius: .6rem; background: #104c60; color: white; }
+#logout { float: right; position: relative; z-index: 2; margin: .5rem; }

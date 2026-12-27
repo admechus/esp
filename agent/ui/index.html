@@ -7,6 +7,13 @@
     <link rel="stylesheet" href="/ui/app.css">
   </head>
   <body>
+    <dialog id="access" aria-labelledby="access-title">
+      <h2 id="access-title">Agent console</h2>
+      <p id="access-status" role="status">Enter this console’s session token.</p>
+      <label>Session token <input type="password" id="access-token" autocomplete="off" maxlength="64" autofocus></label>
+      <button type="button" id="access-submit">Sign in</button>
+    </dialog>
+    <button type="button" id="logout" hidden>Sign out</button>
     <div class="app-shell">
       <header class="hero">
         <div class="hero-copy">
