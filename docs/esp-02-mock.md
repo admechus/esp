@@ -1,8 +1,10 @@
 # ESP-02 mock identity and signing
 
 Each createAgentRuntime instance lazily creates one mock device on its first
-mock command. GET_PUBLIC_ID, GEN_IDENTITY and both signing commands use that
-device's ephemeral identity. A new runtime (including each new CLI process)
+mock command. GET_PUBLIC_ID and both signing commands use that device's
+ephemeral identity. GEN_IDENTITY returns ok=false with error identity_exists
+because the mock already has a key, even on its first command.
+A new runtime (including each new CLI process)
 or a separate createMockDongleTransport call gets a fresh key, even with
 the same state directory. Public cache entries cannot restore a private key.
 A saved envelope carries its public key for verification across restarts.
