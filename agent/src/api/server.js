@@ -1,4 +1,5 @@
-import { createServer } from "node:http";
+import { listeners } from "./listeners.js";
+import { bundleResult, receiptResult } from "./peerResult.js";
 import { readFile } from "node:fs/promises";
 import {
   createLanPresenceAdvertiser,
@@ -51,24 +52,6 @@ function sendNotFound(response) {
   });
 }
 
-function normalizePath(pathname) {
-  return pathname.replace(/\/+$/g, "") || "/";
-}
-
-async function readJsonBody(request) {
-  const chunks = [];
-  for await (const chunk of request) {
-    chunks.push(chunk);
-  }
-
-  if (!chunks.length) {
-    return {};
-  }
-
-  const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : {};
-}
-
 function buildDeviceOptions(baseOptions, body = {}) {
   return {
     ...baseOptions,
@@ -84,6 +67,8 @@ function buildDeviceOptions(baseOptions, body = {}) {
 export function createAgentApiServer({
   runtime,
   deviceOptions = {},
+  provision,
+  labPeer,
   host = "127.0.0.1",
   port = 8787
 }) {
@@ -135,71 +120,10 @@ export function createAgentApiServer({
     }
   }
 
-  const server = createServer(async (request, response) => {
-    try {
-      const url = new URL(request.url, `http://${request.headers.host ?? `${host}:${port}`}`);
-      const pathname = normalizePath(url.pathname);
-      const method = request.method ?? "GET";
-
+  const server = listeners({ role: "agent", host, port, provision, labPeer },
+    async (request, response) => {
+      const { path: pathname, method } = request;
       if (method === "GET" && (await sendFile(response, pathname))) {
-        return;
-      }
-
-      if (method === "GET" && pathname === "/health") {
-        try {
-          const deviceInfo = await runtime.getDeviceInfo(deviceOptions);
-          let platformIo = null;
-          let platformIoCached = false;
-          let platformIoError = null;
-          try {
-            platformIo = await runtime.getPlatformIo(deviceOptions);
-          } catch (error) {
-            platformIo = await runtime.getCachedPlatformIo();
-            platformIoCached = Boolean(platformIo);
-            platformIoError = error.message;
-          }
-          sendJson(response, 200, {
-            ok: true,
-            service: "esp-messenger-agent",
-            agent: runtime.getAgentInfo(),
-            transport: deviceOptions.mock ? "mock" : deviceOptions.port ?? null,
-            remoteUrl: deviceOptions.remoteUrl ?? null,
-            targetAgent: deviceOptions.targetAgent ?? null,
-            lanPresence: {
-              enabled: !deviceOptions.mock,
-              beaconPort: deviceOptions.lanBeaconPort ?? DEFAULT_LAN_PRESENCE_PORT,
-              intervalMs: deviceOptions.lanBeaconIntervalMs ?? DEFAULT_LAN_PRESENCE_INTERVAL_MS
-            },
-            transportSync,
-            deviceInfo,
-            platformIo,
-            platformIoCached,
-            platformIoError
-          });
-        } catch (error) {
-          const cachedDeviceInfo = await runtime.getCachedDeviceInfo();
-          const cachedPlatformIo = await runtime.getCachedPlatformIo();
-          sendJson(response, 200, {
-            ok: true,
-            service: "esp-messenger-agent",
-            agent: runtime.getAgentInfo(),
-            transport: deviceOptions.mock ? "mock" : deviceOptions.port ?? null,
-            remoteUrl: deviceOptions.remoteUrl ?? null,
-            targetAgent: deviceOptions.targetAgent ?? null,
-            lanPresence: {
-              enabled: !deviceOptions.mock,
-              beaconPort: deviceOptions.lanBeaconPort ?? DEFAULT_LAN_PRESENCE_PORT,
-              intervalMs: deviceOptions.lanBeaconIntervalMs ?? DEFAULT_LAN_PRESENCE_INTERVAL_MS
-            },
-            transportSync,
-            deviceInfo: cachedDeviceInfo,
-            deviceInfoCached: Boolean(cachedDeviceInfo),
-            deviceInfoError: error.message,
-            platformIo: cachedPlatformIo,
-            platformIoCached: Boolean(cachedPlatformIo),
-            platformIoError: error.message
-          });
-        }
         return;
       }
 
@@ -252,6 +176,11 @@ export function createAgentApiServer({
           const identity = await runtime.getIdentitySummary(deviceOptions);
           sendJson(response, 200, {
             ok: true,
+            service: "esp-messenger-agent",
+            transport: agent.transport,
+            remoteUrl: agent.remoteUrl,
+            targetAgent: agent.targetAgent,
+            lanPresence: agent.lanPresence,
             agent,
             transportSync,
             deviceInfo,
@@ -270,6 +199,11 @@ export function createAgentApiServer({
           const cachedIdentity = await runtime.getCachedIdentitySummary();
           sendJson(response, 200, {
             ok: true,
+            service: "esp-messenger-agent",
+            transport: agent.transport,
+            remoteUrl: agent.remoteUrl,
+            targetAgent: agent.targetAgent,
+            lanPresence: agent.lanPresence,
             agent,
             transportSync,
             deviceInfo,
@@ -315,7 +249,7 @@ export function createAgentApiServer({
       }
 
       if (method === "POST" && pathname === "/identity/remember-self") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
           peer: await runtime.rememberSelf(buildDeviceOptions(deviceOptions, body))
@@ -324,7 +258,7 @@ export function createAgentApiServer({
       }
 
       if (method === "POST" && pathname === "/device/test-output") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         const options = buildDeviceOptions(deviceOptions, body);
         sendJson(response, 200, {
           ok: true,
@@ -411,7 +345,7 @@ export function createAgentApiServer({
       }
 
       if (method === "POST" && pathname === "/messages/read") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         const options = buildDeviceOptions(deviceOptions, body);
         sendJson(response, 200, {
           ok: true,
@@ -421,7 +355,7 @@ export function createAgentApiServer({
       }
 
       if (method === "POST" && pathname === "/envelopes/text") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         const options = buildDeviceOptions(deviceOptions, body);
         const save = Boolean(body.save);
         const payload = save
@@ -436,7 +370,7 @@ export function createAgentApiServer({
       }
 
       if (method === "POST" && pathname === "/envelopes/verify") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
           verification: await runtime.verifyEnvelopeFile(body.filePath)
@@ -445,7 +379,7 @@ export function createAgentApiServer({
       }
 
       if (method === "POST" && pathname === "/envelopes/import") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
           result: await runtime.importEnvelope(body.filePath, body)
@@ -454,7 +388,7 @@ export function createAgentApiServer({
       }
 
       if (method === "POST" && pathname === "/envelopes/receive") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
           result: await runtime.receiveEnvelope(body.filePath, body)
@@ -463,7 +397,7 @@ export function createAgentApiServer({
       }
 
       if (method === "POST" && pathname === "/outbox/receive") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
           result: await runtime.receiveOutboxMessage(body.messageId, body)
@@ -472,7 +406,7 @@ export function createAgentApiServer({
       }
 
       if (method === "POST" && pathname === "/transport/export") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         const options = buildDeviceOptions(deviceOptions, body);
         sendJson(response, 200, {
           ok: true,
@@ -482,7 +416,7 @@ export function createAgentApiServer({
       }
 
       if (method === "POST" && pathname === "/transport/import") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
           result: await runtime.importTransportBundle(body.filePath, body)
@@ -491,21 +425,21 @@ export function createAgentApiServer({
       }
 
       if (method === "POST" && pathname === "/transport/accept-bundle") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
-          agent: runtime.getAgentInfo(),
-          result: await runtime.importTransportBundleData(body.bundle, body, {
+          agent: { name: runtime.getAgentInfo().name },
+          result: bundleResult(await runtime.importTransportBundleData(body.bundle, body, {
             sourceLabel: `remote:${body.bundle?.source?.agentName ?? "unknown-agent"}`,
             deliveryStatus: "delivered_remote",
             relayName: body.bundle?.source?.relayName ?? body.relayName ?? null
-          })
+          }))
         });
         return;
       }
 
       if (method === "POST" && pathname === "/transport/deliver") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         const options = buildDeviceOptions(deviceOptions, body);
         const remoteUrl = options.remoteUrl;
         sendJson(response, 200, {
@@ -516,7 +450,6 @@ export function createAgentApiServer({
       }
 
       if (method === "POST" && pathname === "/transport/pull") {
-        await readJsonBody(request);
         sendJson(response, 200, {
           ok: true,
           result: await runTransportPull("manual")
@@ -525,33 +458,21 @@ export function createAgentApiServer({
       }
 
       if (method === "POST" && pathname === "/receipts/accept") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
-          agent: runtime.getAgentInfo(),
-          result: await runtime.acceptReceipt(body.receipt, body)
+          agent: { name: runtime.getAgentInfo().name },
+          result: receiptResult(await runtime.acceptReceipt(body.receipt, body))
         });
         return;
       }
 
       sendNotFound(response);
-    } catch (error) {
-      sendJson(response, 400, {
-        ok: false,
-        error: error.message
-      });
-    }
-  });
+    });
 
   return {
     async listen() {
-      await new Promise((resolvePromise, rejectPromise) => {
-        server.once("error", rejectPromise);
-        server.listen(port, host, () => {
-          server.off("error", rejectPromise);
-          resolvePromise();
-        });
-      });
+      const address = await server.start();
 
       if (transportSync.enabled && Number.isFinite(transportSync.intervalMs) && transportSync.intervalMs > 0) {
         syncTimer = setInterval(() => {
@@ -574,13 +495,15 @@ export function createAgentApiServer({
           beaconPort: deviceOptions.lanBeaconPort ?? DEFAULT_LAN_PRESENCE_PORT,
           intervalMs: deviceOptions.lanBeaconIntervalMs ?? DEFAULT_LAN_PRESENCE_INTERVAL_MS
         });
-        await lanAdvertiser.start();
+        try {
+          await lanAdvertiser.start();
+        } catch (error) {
+          await this.close();
+          throw error;
+        }
       }
 
-      return {
-        host,
-        port
-      };
+      return address;
     },
     async close() {
       if (syncTimer) {
@@ -591,15 +514,7 @@ export function createAgentApiServer({
         await lanAdvertiser.stop();
         lanAdvertiser = null;
       }
-      await new Promise((resolvePromise, rejectPromise) => {
-        server.close((error) => {
-          if (error) {
-            rejectPromise(error);
-            return;
-          }
-          resolvePromise();
-        });
-      });
+      await server.close();
     }
   };
 }

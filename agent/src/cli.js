@@ -134,6 +134,17 @@ function parseArgs(argv) {
       index += 1;
       continue;
     }
+    if (token === "--control-ipc") {
+      if (!process.send) throw Error("Trusted parent IPC required");
+      options.controlIpc = true;
+      continue;
+    }
+    if (token === "--lab-unsafe-peer-listen") {
+      const match = /^(?:\[([^\]]+)\]|([0-9.]+)):(\d+)$/.exec(rest[++index]);
+      if (!match || !["serve", "serve-relay"].includes(command)) throw Error("Expected lab peer IP:port");
+      options.labPeer = { host: match[1] ?? match[2], port: Number(match[3]) };
+      continue;
+    }
     if (token === "--listen") {
       options.listenPort = Number.parseInt(rest[index + 1] ?? "8787", 10);
       listenSpecified = true;
@@ -293,6 +304,16 @@ function parseArgs(argv) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  const credentials = {};
+  for (const role of ["sender", "receiver", "relay"]) {
+    const prefix = "ESP_" + role.toUpperCase();
+    credentials[role] = { origin: process.env[prefix + "_ORIGIN"], token: process.env[prefix + "_TOKEN"] };
+    delete process.env[prefix + "_ORIGIN"];
+    delete process.env[prefix + "_TOKEN"];
+  }
+  const provision = args.controlIpc ? (token, origin) => new Promise((resolve, reject) => {
+    process.send({ token, origin }, error => error ? reject(error) : resolve());
+  }) : undefined;
   const runtime = createAgentRuntime({
     stateDir: args.stateDir,
     agentName: args.agentName
@@ -418,6 +439,7 @@ async function main() {
     }
     case "serve": {
       const server = createAgentApiServer({
+        provision, labPeer: args.labPeer,
         runtime,
         deviceOptions: args,
         host: args.host,
@@ -444,6 +466,7 @@ async function main() {
     }
     case "serve-relay": {
       const server = createRelayApiServer({
+        provision, labPeer: args.labPeer,
         host: args.host,
         port: args.listenPort,
         relayName: args.relayName ?? "relay",
@@ -495,6 +518,7 @@ async function main() {
             syncIntervalMs: args.syncIntervalMs
           });
       const server = createUnifiedClientServer({
+        provision, credentials,
         host: args.host,
         port: args.listenPort,
         shellName: config.shellName,

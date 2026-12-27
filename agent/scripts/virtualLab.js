@@ -14,7 +14,7 @@ const host = "127.0.0.1";
 const mock = { mock: true };
 const text = "esp03 synthetic A to B";
 
-// The API wrappers return the requested port (0). Observe the actual bind
+// Observe the actual bind
 // in this worker, one listener at a time, without releasing the socket.
 export async function listen(api, servers) {
   const events = channel("tracing:net.server.listen:asyncEnd");
@@ -68,7 +68,7 @@ async function exchange(a, b, remoteUrl) {
     read: read.receipt.receiptId, readAt: read.message.readAt, relay: result.relayReceiptId };
 }
 
-async function checkState(a, b, url, expected) {
+async function checkState(a, b, url, expected, token) {
   const { id, sender, recipient, delivery, read, readAt, relay } = expected;
   assert.equal((await a.listMessages()).length, 0);
   assert.equal((await b.listOutboxMessages()).length, 0);
@@ -89,7 +89,7 @@ async function checkState(a, b, url, expected) {
     assert(ack.messageId === id && ack.status === "accepted_remote");
     assert(seen.messageId === id && seen.status === "read_remote" && seen.readAt === readAt);
   }
-  const response = await fetch(url + "/relay/transfers");
+  const response = await fetch(url + "/relay/transfers", { redirect: "error", headers: { authorization: "Bearer " + token } });
   const history = await response.json();
   assert(response.ok && history.ok && history.transfers.some(t =>
     t.relayReceiptId === relay && t.sourceAgent === "A" && t.targetAgent === "B" &&
@@ -109,7 +109,9 @@ async function run({ root, previous, inject }) {
     }
     const a = await start("A");
     const b = await start("B");
+    let token;
     const url = await listen(createRelayApiServer({
+      provision: value => { token = value; },
       host, port: 0, routes, stateDir: join(root, "relay")
     }), servers);
     console.log("Bound", ...routes, url);
@@ -120,7 +122,7 @@ async function run({ root, previous, inject }) {
       assert.equal(new Set([...fresh, previous.sender, previous.recipient]).size, 4);
       console.log("SIMULATED restart, two new identities");
     }
-    await checkState(a, b, url, expected);
+    await checkState(a, b, url, expected, token);
     return expected;
   } finally {
     const closed = await Promise.allSettled(servers.map(api => api.close()));

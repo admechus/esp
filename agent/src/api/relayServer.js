@@ -1,4 +1,5 @@
-import { createServer } from "node:http";
+import { listeners } from "./listeners.js";
+import { bundleResult, receiptResult } from "./peerResult.js";
 import { resolve } from "node:path";
 import { createRelayReceipt } from "../protocol/receipts.js";
 import { createTransportBundle, validateTransportBundle } from "../protocol/transportBundles.js";
@@ -11,24 +12,6 @@ function sendJson(response, statusCode, payload) {
     "Cache-Control": "no-store"
   });
   response.end(JSON.stringify(payload, null, 2));
-}
-
-function normalizePath(pathname) {
-  return pathname.replace(/\/+$/g, "") || "/";
-}
-
-async function readJsonBody(request) {
-  const chunks = [];
-  for await (const chunk of request) {
-    chunks.push(chunk);
-  }
-
-  if (!chunks.length) {
-    return {};
-  }
-
-  const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : {};
 }
 
 function normalizeRouteMap(routes = []) {
@@ -73,6 +56,7 @@ async function forwardBundleToTarget({
   });
 
   const downstreamResponse = await fetch(`${targetUrl}/transport/accept-bundle`, {
+    signal: AbortSignal.timeout(10000),
     method: "POST",
     headers: {
       "Content-Type": "application/json"
@@ -119,6 +103,7 @@ async function forwardReceiptToTarget({
   relayName
 }) {
   const downstreamResponse = await fetch(`${targetUrl}/receipts/accept`, {
+    signal: AbortSignal.timeout(10000),
     method: "POST",
     headers: {
       "Content-Type": "application/json"
@@ -142,6 +127,8 @@ async function forwardReceiptToTarget({
 }
 
 export function createRelayApiServer({
+  provision,
+  labPeer,
   host = "127.0.0.1",
   port = 8790,
   relayName = "relay",
@@ -166,21 +153,9 @@ export function createRelayApiServer({
     }))
   };
 
-  const server = createServer(async (request, response) => {
-    try {
-      const url = new URL(request.url, `http://${request.headers.host ?? `${host}:${port}`}`);
-      const pathname = normalizePath(url.pathname);
-      const method = request.method ?? "GET";
-
-      if (method === "GET" && pathname === "/health") {
-        sendJson(response, 200, {
-          ok: true,
-          service: "esp-messenger-relay",
-          relay: relayInfo
-        });
-        return;
-      }
-
+  const server = listeners({ role: "relay", host, port, provision, labPeer },
+    async (request, response) => {
+      const { path: pathname, method } = request;
       if (method === "GET" && pathname === "/relay/routes") {
         sendJson(response, 200, {
           ok: true,
@@ -202,6 +177,7 @@ export function createRelayApiServer({
       if (method === "GET" && pathname === "/app/state") {
         sendJson(response, 200, {
           ok: true,
+          service: "esp-messenger-relay",
           relay: relayInfo,
           transfers: await transferStore.listTransfers(),
           queue: await queueStore.listEntries()
@@ -210,7 +186,7 @@ export function createRelayApiServer({
       }
 
       if (method === "GET" && pathname === "/relay/queue") {
-        const targetAgent = url.searchParams.get("targetAgent") ?? null;
+        const targetAgent = request.targetAgent;
         sendJson(response, 200, {
           ok: true,
           relay: relayInfo,
@@ -223,7 +199,7 @@ export function createRelayApiServer({
       }
 
       if (method === "POST" && pathname === "/relay/deliver") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         const bundle = validateTransportBundle(body.bundle);
         const targetAgent = body.targetAgent ?? null;
         const allowQueue = body.allowQueue !== false;
@@ -250,13 +226,12 @@ export function createRelayApiServer({
 
           sendJson(response, 200, {
             ok: true,
-            relay: relayInfo,
+            relay: { name: relayName },
             result: {
               queued: true,
               queueId: queued.queueId,
               queueReason: queued.queueReason,
               targetAgent,
-              targetUrl,
               messageCount: queued.messageCount
             }
           });
@@ -274,16 +249,15 @@ export function createRelayApiServer({
 
           sendJson(response, 200, {
             ok: true,
-            relay: relayInfo,
+            relay: { name: relayName },
             result: {
               queued: false,
               transferId: transferRecord.transferId,
               relayReceiptId: relayReceipt.relayReceiptId,
               targetAgent,
-              targetUrl,
-              accepted: downstreamPayload?.result?.accepted ?? [],
-              receipts: downstreamPayload?.result?.receipts ?? [],
-              downstream: downstreamPayload?.result ?? null
+              accepted: bundleResult(downstreamPayload?.result).accepted,
+              receipts: bundleResult(downstreamPayload?.result).receipts,
+              downstream: bundleResult(downstreamPayload?.result)
             }
           });
         } catch (error) {
@@ -303,14 +277,13 @@ export function createRelayApiServer({
 
           sendJson(response, 200, {
             ok: true,
-            relay: relayInfo,
+            relay: { name: relayName },
             result: {
               queued: true,
               queueId: queued.queueId,
               queueReason: queued.queueReason,
-              error: error.message,
+              error: "downstream_unavailable",
               targetAgent,
-              targetUrl,
               messageCount: queued.messageCount
             }
           });
@@ -319,7 +292,7 @@ export function createRelayApiServer({
       }
 
       if (method === "POST" && pathname === "/relay/pull") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         const targetAgent = body.targetAgent ?? null;
         if (!targetAgent) {
           throw new Error("Missing targetAgent for relay pull.");
@@ -378,7 +351,7 @@ export function createRelayApiServer({
               } catch (error) {
                 receiptForwardFailures.push({
                   receiptId: receipt.receiptId,
-                  error: error.message
+                  error: "downstream_unavailable"
                 });
               }
             }
@@ -388,9 +361,8 @@ export function createRelayApiServer({
               transferId: transferRecord.transferId,
               relayReceiptId: relayReceipt.relayReceiptId,
               targetAgent,
-              targetUrl,
-              accepted: downstreamPayload?.result?.accepted ?? [],
-              receipts: downstreamPayload?.result?.receipts ?? [],
+              accepted: bundleResult(downstreamPayload?.result).accepted,
+              receipts: bundleResult(downstreamPayload?.result).receipts,
               receiptForwarded,
               receiptForwardFailures
             });
@@ -399,8 +371,7 @@ export function createRelayApiServer({
             failed.push({
               queueId: entry.queueId,
               targetAgent,
-              targetUrl,
-              error: error.message
+              error: "downstream_unavailable"
             });
           }
         }
@@ -408,7 +379,7 @@ export function createRelayApiServer({
         const remaining = await queueStore.listPendingEntries(targetAgent);
         sendJson(response, 200, {
           ok: true,
-          relay: relayInfo,
+          relay: { name: relayName },
           result: {
             targetAgent,
             pulledCount: queuedEntries.length,
@@ -423,7 +394,7 @@ export function createRelayApiServer({
       }
 
       if (method === "POST" && pathname === "/relay/queue/delete") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         const queueId = body.queueId ?? null;
         if (!queueId) {
           throw new Error("Missing queueId for relay queue delete.");
@@ -448,7 +419,7 @@ export function createRelayApiServer({
       }
 
       if (method === "POST" && pathname === "/relay/forward-receipt") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         const receipt = body.receipt ?? null;
         const targetAgent = body.targetAgent ?? null;
 
@@ -473,12 +444,11 @@ export function createRelayApiServer({
 
         sendJson(response, 200, {
           ok: true,
-          relay: relayInfo,
-          agent: downstreamPayload?.agent ?? null,
+          relay: { name: relayName },
+          agent: { name: downstreamPayload?.agent?.name ?? null },
           result: {
             targetAgent,
-            targetUrl,
-            receipt: downstreamPayload?.result ?? null
+            receipt: receiptResult(downstreamPayload?.result)
           }
         });
         return;
@@ -488,39 +458,16 @@ export function createRelayApiServer({
         ok: false,
         error: "not_found"
       });
-    } catch (error) {
-      sendJson(response, 400, {
-        ok: false,
-        error: error.message
-      });
-    }
-  });
+    });
 
   return {
     async listen() {
-      await new Promise((resolvePromise, rejectPromise) => {
-        server.once("error", rejectPromise);
-        server.listen(port, host, () => {
-          server.off("error", rejectPromise);
-          resolvePromise();
-        });
-      });
+      const address = await server.start();
 
-      return {
-        host,
-        port
-      };
+      return address;
     },
     async close() {
-      await new Promise((resolvePromise, rejectPromise) => {
-        server.close((error) => {
-          if (error) {
-            rejectPromise(error);
-            return;
-          }
-          resolvePromise();
-        });
-      });
+      await server.close();
     }
   };
 }
