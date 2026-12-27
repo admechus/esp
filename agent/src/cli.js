@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { once } from "node:events";
 
 import { createAgentApiServer } from "./api/server.js";
 import { createRelayApiServer } from "./api/relayServer.js";
@@ -318,6 +319,10 @@ async function main() {
     credentials[role] = { origin: process.env[prefix + "_ORIGIN"], token: process.env[prefix + "_TOKEN"] };
     delete process.env[prefix + "_ORIGIN"];
     delete process.env[prefix + "_TOKEN"];
+  }
+  if (args.supervised && args.command === "serve-unified") {
+    const [message] = await once(process, "message", { signal: AbortSignal.timeout(15000) });
+    for (const role of ["sender", "receiver", "relay"]) credentials[role] = message.credentials[role];
   }
   const provision = args.controlIpc ? (token, origin) => new Promise((resolve, reject) => {
     const role = args.command === "serve" ? args.agentName : args.command === "serve-relay" ? "relay" : "unified";

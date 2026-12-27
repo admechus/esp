@@ -21,8 +21,6 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$runtimeRoot = Join-Path $PSScriptRoot "runtime"
-$logDir = Join-Path $runtimeRoot "logs"
 $nodeExe = (Get-Command node.exe -ErrorAction Stop).Source
 
 function Get-RoleDefinitions {
@@ -41,8 +39,6 @@ function Get-RoleDefinitions {
             Url = $senderUrl
             HealthUrl = "$senderUrl/health"
             ProbeUrl = "$senderUrl/health"
-            OutLog = Join-Path $logDir "sender.out.log"
-            ErrLog = Join-Path $logDir "sender.err.log"
             Command = @(
                 $nodeExe,
                 $cliPath,
@@ -62,8 +58,6 @@ function Get-RoleDefinitions {
             Url = $receiverUrl
             HealthUrl = "$receiverUrl/health"
             ProbeUrl = "$receiverUrl/health"
-            OutLog = Join-Path $logDir "receiver.out.log"
-            ErrLog = Join-Path $logDir "receiver.err.log"
             Command = @(
                 $nodeExe,
                 $cliPath,
@@ -83,8 +77,6 @@ function Get-RoleDefinitions {
             Url = $relayUrl
             HealthUrl = "$relayUrl/health"
             ProbeUrl = "$relayUrl/health"
-            OutLog = Join-Path $logDir "relay.out.log"
-            ErrLog = Join-Path $logDir "relay.err.log"
             Command = @(
                 $nodeExe,
                 $cliPath,
@@ -102,8 +94,6 @@ function Get-RoleDefinitions {
             Url = "http://$BindHost`:$UnifiedPort"
             HealthUrl = "http://$BindHost`:$UnifiedPort/health"
             ProbeUrl = "http://$BindHost`:$UnifiedPort/ready"
-            OutLog = Join-Path $logDir "unified.out.log"
-            ErrLog = Join-Path $logDir "unified.err.log"
             Command = @(
                 $nodeExe,
                 $cliPath,
@@ -122,7 +112,7 @@ function Test-Health {
     param([Parameter(Mandatory = $true)][string]$Url)
 
     try {
-        $response = Invoke-RestMethod -Uri $Url -Method Get -TimeoutSec 4
+        $response = Invoke-RestMethod -Uri $Url -Method Get -TimeoutSec 4 -MaximumRedirection 0
         return [PSCustomObject]@{
             Ok = [bool]$response.ok
             Payload = $response
@@ -155,8 +145,7 @@ function Get-PortListenerPid {
 
 function Get-StackStatus {
     param(
-        [Parameter(Mandatory = $true)]$Definitions,
-        [Parameter(Mandatory = $true)][hashtable]$Metadata
+        [Parameter(Mandatory = $true)]$Definitions
     )
 
     $rows = foreach ($definition in $Definitions) {
@@ -167,14 +156,12 @@ function Get-StackStatus {
         }
         $health = Test-Health -Url $probeUrl
         $portPid = Get-PortListenerPid -Port $definition.Port
-        $meta = if ($Metadata.ContainsKey($definition.Name)) { $Metadata[$definition.Name] } else { $null }
         [PSCustomObject]@{
             Role = $definition.Name
             Port = $definition.Port
-            PID = if ($portPid) { $portPid } elseif ($meta) { $meta.Pid } else { $null }
+            PID = $portPid
             Health = if ($health.Ok) { "ok" } else { "down" }
             Url = $definition.Url
-            OutLog = $definition.OutLog
         }
     }
 
@@ -184,7 +171,7 @@ function Get-StackStatus {
 $definitions = Get-RoleDefinitions
 if ($BindHost -ne "127.0.0.1") { throw "Only local IPv4 loopback is supported." }
 if ($Action -eq "status") {
-    Get-StackStatus -Definitions $definitions -Metadata @{}
+    Get-StackStatus -Definitions $definitions
     return
 }
 if ($Action -ne "start") {

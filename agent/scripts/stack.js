@@ -52,18 +52,14 @@ export async function supervise(definitions, mode, signal, launch = fork) {
       for (const key of Object.keys(env)) {
         if (/^ESP_.*(TOKEN|ORIGIN|CODE)$/i.test(key) || /^NODE_(OPTIONS|DEBUG|V8_COVERAGE)$/i.test(key)) delete env[key];
       }
-      if (d.Name === "unified") {
-        for (const [role, pin] of Object.entries(pins)) {
-          const prefix = "ESP_" + role.toUpperCase();
-          env[prefix + "_TOKEN"] = pin.token;
-          env[prefix + "_ORIGIN"] = pin.origin;
-        }
-      }
       const args = [...d.Command.slice(2), "--control-ipc", "--supervised"];
       const child = launch(fileURLToPath(new URL("../src/cli.js", import.meta.url)), args,
         { env, execArgv: [], windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
       children.push({ child, done: new Promise(resolve => child.once("close", resolve)) });
       child.on("error", abort).once("exit", abort).once("disconnect", abort);
+      if (d.Name === "unified") child.send({ credentials: pins }, error => {
+        if (error) abort();
+      });
       const [pin] = await once(child, "message", {
         signal: AbortSignal.any([stop.signal, AbortSignal.timeout(30000)])
       });

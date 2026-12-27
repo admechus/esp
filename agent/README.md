@@ -231,9 +231,30 @@ GET /app/state. Unified derives services.*.health from the protected service,
 agent, relay, transport, remoteUrl, targetAgent, lanPresence, sync and device
 fields. Queue deletion requires the running authenticated relay.
 
-Browser authentication and launcher handoff are deferred to R14-3. The static
-pages still load, but their unauthenticated data requests fail closed. There
-is no automatic login, credential file, or token exchange endpoint.
+### Manual sign-in and supervision
+
+Open the printed loopback address without any credentials in the URL. Enter
+the matching token in the masked field. Sender, receiver and Unified each
+need their own token. A tab keeps it in sessionStorage for that origin.
+Sign out before leaving the machine. A 401 clears the token. Signing in
+refreshes state only. Check the result of a previous action before retrying.
+Use only the addresses of live processes you own and close tabs on shutdown.
+
+The PowerShell start action now keeps one supervisor attached to the owning
+session. It checks all four ports, starts fresh children via private IPC and
+stops its own stack on a role failure or Ctrl+C. Status is observational only.
+Separate stop and restart invocations are refused because a port or saved PID
+cannot establish ownership. Background mode suppresses credential display
+and stays attached for cleanup. No generated scripts or detached role logs.
+
+Only an active Linux virtual console with all three terminal descriptors
+matching and the supervisor in the foreground supports deliberate display
+in the interactive ("windows") mode. On a private, unrecorded console type
+"show sender", "show receiver" or "show unified". Anyone seeing the terminal
+can use that credential. Never record it. Windows, pseudo-terminals and
+redirected streams fail closed because transcript privacy is unverified.
+On those platforms the bundled launcher cannot provide interactive sign-in.
+Use an independently trusted private supervisor where available.
 
 Trusted Node supervisors may supply provision(token, origin) to the API
 factories or fork the CLI with --control-ipc and receive {token, origin}
