@@ -1009,6 +1009,7 @@ export function createAgentRuntime({ stateDir, agentName } = {}) {
         "Missing remoteUrl for transport delivery."
       );
       const forwardResponse = await fetch(`${normalizedRemoteUrl}/relay/forward-receipt`, {
+        signal: AbortSignal.timeout(12000),
         method: "POST",
         headers: {
           "Content-Type": "application/json"

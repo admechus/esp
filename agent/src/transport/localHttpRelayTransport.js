@@ -1,3 +1,4 @@
+import { localClient } from "../api/listeners.js";
 import { assertTransportOk, parseTransportJson } from "./transportErrors.js";
 import { normalizeRemoteUrl } from "./transportUrl.js";
 
@@ -60,6 +61,7 @@ export function createLocalHttpRelayTransport() {
         "Missing remoteUrl for relay transport."
       );
       const response = await fetch(`${normalizedRemoteUrl}/relay/deliver`, {
+        signal: AbortSignal.timeout(12000),
         method: "POST",
         headers: {
           "Content-Type": "application/json"
@@ -95,6 +97,7 @@ export function createLocalHttpRelayTransport() {
         "Missing remoteUrl for relay transport."
       );
       const response = await fetch(`${normalizedRemoteUrl}/relay/pull`, {
+        signal: AbortSignal.timeout(12000),
         method: "POST",
         headers: {
           "Content-Type": "application/json"
@@ -127,7 +130,7 @@ export function createLocalHttpRelayTransport() {
         options.remoteUrl,
         "Missing remoteUrl for relay transport."
       );
-      const response = await fetch(`${normalizedRemoteUrl}/relay/routes`);
+      const response = await localClient("relay", normalizedRemoteUrl, options.credential)(`${normalizedRemoteUrl}/relay/routes`);
       const payload = await parseTransportJson(response);
       assertTransportOk(response, payload, (status) => `Relay route listing failed: ${status}`);
       return {
@@ -144,7 +147,7 @@ export function createLocalHttpRelayTransport() {
       if (target) {
         queueUrl.searchParams.set("targetAgent", target);
       }
-      const response = await fetch(queueUrl);
+      const response = await localClient("relay", normalizedRemoteUrl, options.credential)(queueUrl);
       const payload = await parseTransportJson(response);
       assertTransportOk(response, payload, (status) => `Relay queue listing failed: ${status}`);
       return {

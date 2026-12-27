@@ -54,6 +54,7 @@ export function createLocalHttpAgentTransport() {
         "Missing remoteUrl for transport delivery."
       );
       const response = await fetch(`${normalizedRemoteUrl}/transport/accept-bundle`, {
+        signal: AbortSignal.timeout(12000),
         method: "POST",
         headers: {
           "Content-Type": "application/json"

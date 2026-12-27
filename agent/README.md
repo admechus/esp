@@ -221,3 +221,39 @@ Current envelope flow:
 - store accepted remote delivery receipts in `receipts.json`
 - return relay and delivery receipt ids for relay-backed transport
 - if relay cannot reach the target agent, leave the message in `queued_relay` until a later pull drains the relay queue
+
+## R14-2 transitional HTTP access
+
+Each control listener binds only to loopback. Use the configured host and actual
+port, including brackets for IPv6. GET /health and Unified GET /ready expose
+only {"ok":true}. Read service and device diagnostics through authenticated
+GET /app/state. Unified derives services.*.health from the protected service,
+agent, relay, transport, remoteUrl, targetAgent, lanPresence, sync and device
+fields. Queue deletion requires the running authenticated relay.
+
+Browser authentication and launcher handoff are deferred to R14-3. The static
+pages still load, but their unauthenticated data requests fail closed. There
+is no automatic login, credential file, or token exchange endpoint.
+
+Trusted Node supervisors may supply provision(token, origin) to the API
+factories or fork the CLI with --control-ipc and receive {token, origin}
+through the private parent IPC channel. Keep credentials in memory only,
+discard them on startup failure or exit, and never log IPC messages. Without
+a recipient the generated bearer stays inaccessible. For attached Unified,
+pass the trusted live child pairs as credentials.sender, credentials.receiver
+and credentials.relay or through the child-only environment ESP_SENDER_TOKEN,
+ESP_SENDER_ORIGIN and the equivalent RECEIVER and RELAY variables. Match each
+explicit loopback origin including a non-default port to the configured URL.
+The caller is responsible for process ownership and lifetime. A public health
+response is insufficient. Relay inspection uses options.credential with the
+same pair. Local control clients use direct requests without proxy or redirects.
+
+Agent and Relay optionally accept --lab-unsafe-peer-listen IP:PORT (bracket
+IPv6) for a separate listener with only minimal health and the matching v1
+peer POSTs. These are unauthenticated plaintext laboratory operations. Never
+expose them outside the lab. UDP discovery is unchanged.
+
+POST requests require application/json and at most 1 MiB. Empty bodies are
+accepted as empty objects. The dispatch response deadline is 14 seconds.
+A timeout does not roll back side effects or cancel arbitrary work. Check
+state before retrying. The concurrency slot stays occupied until settlement.

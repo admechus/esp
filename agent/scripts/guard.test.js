@@ -39,6 +39,9 @@ test("complete route inventory and pure bind policy", () => {
   for (const [role, file, count] of [["agent", "server", 27], ["relay", "relayServer", 9], ["unified", "unifiedServer", 17]]) {
     const src = readFileSync(new URL("../src/api/" + file + ".js", import.meta.url), "utf8");
     const routes = [...src.matchAll(/method === "(GET|POST)" && pathname === "([^"]+)"/g)];
+    // Probe handlers moved to the common guard. Include them in the original counts.
+    routes.push([null, "GET", "/health"]);
+    if (role === "unified") routes.push([null, "GET", "/ready"]);
     if (role === "agent") for (const path of ["peers", "messages", "outbox"]) routes.push([null, "GET", "/" + path + "/id"]);
     assert.equal(routes.length, count);
     for (const [, method, path] of routes) {

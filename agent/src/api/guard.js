@@ -170,9 +170,16 @@ export async function listenGuarded({
         res.writeHead(200, { "Content-Type": "application/json", "Content-Length": 11 });
         return res.end('{"ok":true}');
       }
-      await dispatch({ plane, method, path, body, targetAgent: url.searchParams.get("targetAgent") }, res);
-    } catch {
-      deny(res, 400);
+      // Bound the response even for a stalled dependency. Retain the slot
+      // until work really settles, so timeouts cannot spawn unbounded work.
+      const timer = setTimeout(() => deny(res, 504), 14000);
+      try {
+        await dispatch({ plane, method, path, body, targetAgent: url.searchParams.get("targetAgent") }, res);
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (error) {
+      deny(res, [401, 403, 421].includes(error?.status) ? error.status : 400);
     } finally {
       active--;
     }

@@ -19,15 +19,23 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => interrupt.abort(new Error(signal)));
 }
 
+const credentials = new Map();
 async function get(url, signal) {
-  const response = await fetch(url, { signal, redirect: "error" });
+  const { origin, pathname } = new URL(url);
+  const headers = {};
+  if (pathname !== "/health") {
+    assert(credentials.has(origin));
+    headers.authorization = "Bearer " + credentials.get(origin);
+  }
+  const response = await fetch(url, { headers, signal, redirect: "error" });
   const body = await response.json();
   assert(response.ok && body.ok);
   return body;
 }
 
 async function health({ name, url, child }, signal) {
-  const body = await get(url + "/health", signal);
+  assert.deepEqual(await get(url + "/health", signal), { ok: true });
+  const body = await get(url + "/app/state", signal);
   assert.equal(body.service, name === "relay" ? "esp-messenger-relay" : "esp-messenger-agent");
   if (name !== "relay") assert(body.agent.name === name && body.transport === "mock");
   assert(child.exitCode === null && child.signalCode === null && child.connected);
@@ -49,6 +57,7 @@ export async function released(port) {
 async function stop(unit, independent = false) {
   const { child, name, exited, port } = unit;
   unit.stopping = true;
+  credentials.delete(unit.url);
   async function wait(ms) {
     return Promise.race([exited, delay(ms, false, { ref: false })]);
   }
@@ -93,11 +102,12 @@ export async function phase(root, label, previous, victim, hooks) {
       });
       if (action) child.send({ action, data });
     });
-    const { url, pid } = await unit.call();
+    const { url, pid, token } = await unit.call();
     assert(pid > 0 && pid === child.pid && pid !== process.pid);
     unit.port = Number(new URL(url).port);
     assert(unit.port > 0 && url === "http://127.0.0.1:" + unit.port);
     unit.url = url;
+    credentials.set(url, token);
     await health(unit, signal);
     console.log("Ready", name, pid, url);
     return unit;

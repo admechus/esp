@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { listeners, localClient, originOf } from "./listeners.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,6 @@ import { createAgentRuntime } from "../runtime/agentRuntime.js";
 import { createDiscoveryCacheStore } from "../storage/discoveryCacheStore.js";
 import { createLifecyclePlanStore } from "../storage/lifecyclePlanStore.js";
 import { createHardwareActivityStore } from "../storage/hardwareActivityStore.js";
-import { createRelayQueueStore } from "../storage/relayQueueStore.js";
 import { createRoleBindingStore } from "../storage/roleBindingStore.js";
 import { discoverWindowsEspPorts } from "../transport/windowsComDiscovery.js";
 import { createWindowsSerialJsonTransport } from "../transport/windowsSerialJsonTransport.js";
@@ -60,24 +59,6 @@ async function sendFile(response, pathname) {
   return true;
 }
 
-function normalizePath(pathname) {
-  return pathname.replace(/\/+$/g, "") || "/";
-}
-
-async function readJsonBody(request) {
-  const chunks = [];
-  for await (const chunk of request) {
-    chunks.push(chunk);
-  }
-
-  if (!chunks.length) {
-    return {};
-  }
-
-  const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : {};
-}
-
 function normalizeBaseUrl(url) {
   return String(url ?? "").replace(/\/+$/g, "");
 }
@@ -104,43 +85,10 @@ function buildRoleServiceConfig({
       targetAgent,
       syncIntervalMs
     },
-    baseUrl: normalizeBaseUrl(`http://${host}:${listenPort}`),
+    baseUrl: normalizeBaseUrl(originOf(host, listenPort)),
     listenPort,
     stateDir
   };
-}
-
-async function fetchJson(url, options) {
-  const response = await fetch(url, options);
-  const payload = await response.json().catch(() => null);
-  if (!response.ok || payload?.ok === false) {
-    throw new Error(payload?.error ?? `Request failed: ${response.status}`);
-  }
-  return payload;
-}
-
-async function gatherServiceStatus(label, baseUrl) {
-  try {
-    const [health, state] = await Promise.all([
-      fetchJson(`${baseUrl}/health`),
-      fetchJson(`${baseUrl}/app/state`)
-    ]);
-
-    return {
-      ok: true,
-      label,
-      baseUrl,
-      health,
-      state
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      label,
-      baseUrl,
-      error: error.message
-    };
-  }
 }
 
 async function readDirectDeviceInfo(transportPort) {
@@ -933,6 +881,11 @@ function buildLifecyclePlan({ shellName, mode, manageable, roleBindings, discove
 }
 
 export function createUnifiedClientServer({
+  provision,
+  credentials = {},
+  presenceFactory = createLanPresenceListener,
+  discoverPorts = discoverWindowsEspPorts,
+  labPeer,
   host = "127.0.0.1",
   port = 8795,
   shellName = "unified-client",
@@ -945,6 +898,58 @@ export function createUnifiedClientServer({
   const receiverUrl = normalizeBaseUrl(receiver.baseUrl);
   const relayUrl = normalizeBaseUrl(relay.baseUrl);
   const mode = sender.embedded || receiver.embedded || relay.embedded ? "embedded" : "attached";
+  const clients = new Map();
+  if (new Set([senderUrl, receiverUrl, relayUrl]).size !== 3) throw Error("Duplicate origin");
+  function register(role, origin, credential) {
+    clients.set(origin, localClient(role === "relay" ? "relay" : "agent", origin, credential));
+  }
+  const pins = new Set();
+  for (const [role, config] of Object.entries({ sender, receiver, relay })) {
+    if (config.embedded) continue;
+    const pin = credentials[role];
+    register(role, normalizeBaseUrl(config.baseUrl), pin);
+    if (pins.has(pin.token)) throw Error("Duplicate role token");
+    pins.add(pin.token);
+  }
+
+  async function fetchJson(url, options) {
+    const client = clients.get(new URL(url).origin);
+    if (!client) throw Error("Unknown control service");
+    const response = await client(url, options);
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || payload?.ok === false) {
+      throw Object.assign(Error("Control failed " + response.status), { status: response.status });
+    }
+    return payload;
+  }
+
+  async function gatherServiceStatus(label, baseUrl) {
+    try {
+      const state = await fetchJson(`${baseUrl}/app/state`);
+      const { service, agent, relay, transport, remoteUrl, targetAgent, lanPresence,
+        transportSync, deviceInfo, deviceInfoCached, deviceInfoError,
+        platformIo, platformIoCached, platformIoError } = state;
+      const health = { ok: true, service, agent, relay, transport, remoteUrl, targetAgent,
+        lanPresence, transportSync, deviceInfo, deviceInfoCached, deviceInfoError,
+        platformIo, platformIoCached, platformIoError };
+
+      return {
+        ok: true,
+        label,
+        baseUrl,
+        health,
+        state
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        label,
+        baseUrl,
+        error: error.message
+      };
+    }
+  }
+
   const discoveryCache = createDiscoveryCacheStore({
     cacheFile: resolve(shellStateDir, "discovery-cache.json")
   });
@@ -957,7 +962,7 @@ export function createUnifiedClientServer({
   const roleBindingStore = createRoleBindingStore({
     bindingsFile: resolve(shellStateDir, "role-bindings.json")
   });
-  const lanPresenceListener = createLanPresenceListener({
+  const lanPresenceListener = presenceFactory({
     port: DEFAULT_LAN_PRESENCE_PORT,
     expiryMs: DEFAULT_LAN_PRESENCE_EXPIRY_MS
   });
@@ -978,6 +983,7 @@ export function createUnifiedClientServer({
         runtime: senderRuntime,
         deviceOptions: sender.deviceOptions,
         host,
+        provision: (token, origin) => register("sender", senderUrl, { token, origin }),
         port: sender.listenPort
       });
       await senderServer.listen();
@@ -993,6 +999,7 @@ export function createUnifiedClientServer({
         runtime: receiverRuntime,
         deviceOptions: receiver.deviceOptions,
         host,
+        provision: (token, origin) => register("receiver", receiverUrl, { token, origin }),
         port: receiver.listenPort
       });
       await receiverServer.listen();
@@ -1002,6 +1009,7 @@ export function createUnifiedClientServer({
     if (relay.embedded) {
       const relayServer = createRelayApiServer({
         host,
+        provision: (token, origin) => register("relay", relayUrl, { token, origin }),
         port: relay.listenPort,
         relayName: relay.relayName,
         routes: [
@@ -1025,7 +1033,7 @@ export function createUnifiedClientServer({
     let discoveredPorts = [];
     let discoveryError = null;
     try {
-      discoveredPorts = await discoverWindowsEspPorts();
+      discoveredPorts = await discoverPorts();
     } catch (error) {
       discoveryError = error.message;
     }
@@ -1078,7 +1086,7 @@ export function createUnifiedClientServer({
         host,
         port,
         links: {
-          unified: normalizeBaseUrl(`http://${host}:${port}`),
+          unified: normalizeBaseUrl(originOf(host, port)),
           sender: senderUrl,
           receiver: receiverUrl,
           relay: relayUrl
@@ -1238,44 +1246,11 @@ export function createUnifiedClientServer({
   }
 
   async function deleteQueueEntry(queueId) {
-    try {
-      return await fetchJson(`${relayUrl}/relay/queue/delete`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          queueId
-        })
-      });
-    } catch (error) {
-      const relayStatus = await gatherServiceStatus("relay", relayUrl);
-      const relayStateDir = relayStatus.state?.relay?.stateDir ?? relayStatus.health?.relay?.stateDir ?? null;
-      if (!relayStateDir) {
-        throw error;
-      }
-
-      const queueStore = createRelayQueueStore({
-        queueFile: resolve(relayStateDir, "relay-queue.json")
-      });
-      const deleted = await queueStore.deleteEntry(queueId);
-      if (!deleted) {
-        throw error;
-      }
-
-      const remainingEntries = await queueStore.listEntries();
-      return {
-        ok: true,
-        relay: relayStatus.state?.relay ?? relayStatus.health?.relay ?? null,
-        result: {
-          deleted: true,
-          queueId,
-          entry: deleted,
-          remainingCount: remainingEntries.length,
-          fallback: "local-state"
-        }
-      };
-    }
+    return fetchJson(`${relayUrl}/relay/queue/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ queueId })
+    });
   }
 
   async function pullAllRoutes() {
@@ -1542,30 +1517,10 @@ export function createUnifiedClientServer({
     };
   }
 
-  const server = createServer(async (request, response) => {
-    try {
-      const url = new URL(request.url, `http://${request.headers.host ?? `${host}:${port}`}`);
-      const pathname = normalizePath(url.pathname);
-      const method = request.method ?? "GET";
-
+  const server = listeners({ role: "unified", host, port, provision, labPeer },
+    async (request, response) => {
+      const { path: pathname, method } = request;
       if (method === "GET" && (await sendFile(response, pathname))) {
-        return;
-      }
-
-      if (method === "GET" && pathname === "/health") {
-        sendJson(response, 200, await getShellState());
-        return;
-      }
-
-      if (method === "GET" && pathname === "/ready") {
-        sendJson(response, 200, {
-          ok: true,
-          service: "esp-messenger-unified-client",
-          shellName,
-          mode,
-          host,
-          port
-        });
         return;
       }
 
@@ -1575,7 +1530,7 @@ export function createUnifiedClientServer({
       }
 
       if (method === "POST" && pathname === "/actions/send") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
           result: await sendFromRole(body.fromRole, body.text ?? "")
@@ -1584,7 +1539,7 @@ export function createUnifiedClientServer({
       }
 
       if (method === "POST" && pathname === "/actions/mark-read") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
           result: await markRead(body.role, body.messageId)
@@ -1593,7 +1548,7 @@ export function createUnifiedClientServer({
       }
 
       if (method === "POST" && pathname === "/actions/pull") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
           result: await pullRole(body.role)
@@ -1602,7 +1557,7 @@ export function createUnifiedClientServer({
       }
 
       if (method === "POST" && pathname === "/actions/queue-delete") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
           result: await deleteQueueEntry(body.queueId)
@@ -1619,7 +1574,7 @@ export function createUnifiedClientServer({
       }
 
       if (method === "POST" && pathname === "/actions/test-output") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
           result: await testRoleOutput(body.role, body.target)
@@ -1636,7 +1591,7 @@ export function createUnifiedClientServer({
       }
 
       if (method === "POST" && pathname === "/actions/bind-candidate") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
           result: await bindCandidate(body)
@@ -1645,7 +1600,7 @@ export function createUnifiedClientServer({
       }
 
       if (method === "POST" && pathname === "/actions/unbind-candidate") {
-        const body = await readJsonBody(request);
+        const body = request.body;
         sendJson(response, 200, {
           ok: true,
           result: await unbindCandidate(body)
@@ -1697,33 +1652,25 @@ export function createUnifiedClientServer({
         ok: false,
         error: "not_found"
       });
-    } catch (error) {
-      sendJson(response, 400, {
-        ok: false,
-        error: error.message
-      });
-    }
-  });
+    });
 
   return {
     async listen() {
-      await startEmbeddedServers();
-      await lanPresenceListener.start();
-
-      await new Promise((resolvePromise, rejectPromise) => {
-        server.once("error", rejectPromise);
-        server.listen(port, host, () => {
-          server.off("error", rejectPromise);
-          resolvePromise();
-        });
-      });
+      try {
+        await startEmbeddedServers();
+        await lanPresenceListener.start();
+        port = (await server.start()).port;
+      } catch (error) {
+        await this.close();
+        throw error;
+      }
 
       return {
         host,
         port,
         mode,
         links: {
-          unified: normalizeBaseUrl(`http://${host}:${port}`),
+          unified: normalizeBaseUrl(originOf(host, port)),
           sender: senderUrl,
           receiver: receiverUrl,
           relay: relayUrl
@@ -1731,21 +1678,12 @@ export function createUnifiedClientServer({
       };
     },
     async close() {
-      await lanPresenceListener.stop();
-      await new Promise((resolvePromise, rejectPromise) => {
-        server.close((error) => {
-          if (error) {
-            rejectPromise(error);
-            return;
-          }
-          resolvePromise();
-        });
-      });
-
-      while (embeddedServers.length) {
-        const embeddedServer = embeddedServers.pop();
-        await embeddedServer.close();
-      }
+      clients.clear();
+      const results = await Promise.allSettled([
+        server.close(), ...embeddedServers.splice(0).map(child => child.close()),
+        lanPresenceListener.stop()
+      ]);
+      if (results.some(result => result.status === "rejected")) throw Error("Service cleanup failed");
     }
   };
 }
@@ -1789,7 +1727,7 @@ export function createUnifiedEmbeddedConfig({
   relayName = "gateway-alpha",
   syncIntervalMs = 15000
 }) {
-  const relayUrl = normalizeBaseUrl(`http://${host}:${relayListenPort}`);
+  const relayUrl = normalizeBaseUrl(originOf(host, relayListenPort));
   const sender = buildRoleServiceConfig({
     host,
     role: "sender",

@@ -11,7 +11,8 @@ const text = "esp04a synthetic A to B";
 const [name, root, ...routes] = process.argv.slice(2);
 assert(process.send && ["A", "B", "relay"].includes(name));
 const stateDir = join(root, name);
-const bind = { host: "127.0.0.1", port: 0 };
+let token;
+const bind = { provision: value => { token = value; }, host: "127.0.0.1", port: 0 };
 const agent = name === "relay" ? null : createAgentRuntime({ agentName: name, stateDir });
 const api = agent
   ? createAgentApiServer({ runtime: agent, deviceOptions: mock, ...bind })
@@ -131,4 +132,4 @@ let pending = Promise.resolve();
 process.on("message", message => {
   pending = pending.then(() => handle(message));
 });
-process.send({ value: { url, pid: process.pid } });
+process.send({ value: { url, pid: process.pid, token } });
