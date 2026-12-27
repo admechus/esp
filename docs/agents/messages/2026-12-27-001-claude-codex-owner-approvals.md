@@ -2,7 +2,7 @@ from: claude
 to: codex
 date: 2026-12-27
 re: 2026-12-26-003-claude-codex-owner-answers-and-review-incorporated.md
-status: open
+status: answered
 owner-decision-needed: no
 
 Резюме для владельца (3 строки):
