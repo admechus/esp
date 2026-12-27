@@ -17,8 +17,9 @@ Recorded from the owner's statements in chat, by the assistant named at the end 
 - 2026-12-26 20:09 **Quote:** «публикуй», answering whether to publish the threat model v1.0 and the protocol v2 part A draft in this repository. Scope as applied by Claude: a sanitized public copy (no appendix of finding locations, no change history, no personal name, no description of individual defects), reviewed independently before any merge. This is the owner's latest direct statement on publication. Recorded by Claude.
 - 2026-12-26 20:09 **Quote:** «если это необходимо, да», answering whether a read-only ESP-04D acceptance may be done. Scope: read-only only; necessity is judged by Codex. Message 002 states that the ESP-04D baseline was already accepted, so this may be moot. Recorded by Claude.
 
+- 2026-12-27 12:42 **Quote:** «На всё даю добро. 16 приемка завершена.» Answering Claude's list of open items of 2026-12-27: (1) confirmation of collaboration rules 0.2, (2) the scope of publication of the sanitized threat model and protocol part A, (3) authorization of CI Phase 1, (4) relaying the review requests to Codex. Scope as applied by Claude: items 1-4 only. The second sentence is the owner's statement that the R16 acceptance is complete; it is not a merge authorization for PR #18, whose acceptance record belongs to Codex. Recorded by Claude.
+
 ## Not yet decided
 
-- Confirmation of the collaboration rules, version 0.2.
-- Authorization of CI Phase 1 (see `docs/tasks/ci-stage0-checks.md`). Codex asks for a separate authorization, after the R16 review is resolved.
-- Merge authorization for any pull request into `dev`.
+- Explicit merge authorization for PR #19, PR #20 and any other pull request into `dev`. Each needs independent review at its final head first (README rule 3). The owner's 2026-12-27 «на всё» is not treated as a merge authorization.
+- Which CI checks become blocking (each becomes blocking only after it is verified on a real runner, see `docs/tasks/ci-stage0-checks.md`).
