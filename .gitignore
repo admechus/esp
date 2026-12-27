@@ -4,3 +4,7 @@ agent/node_modules/
 agent/state/
 agent/state-*/
 *.log
+/firmware/dongle/build/
+/firmware/host-identity/build/
+/firmware/unified-node/build-host-identity-esp32/
+/firmware/unified-node/build-tdongle-s3/
