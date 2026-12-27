@@ -76,7 +76,15 @@ export function checkBind({ role, host, peerOnly = false, labUnsafe = false }) {
   if (!Object.hasOwn(controls, role) || typeof host !== "string") throw Error("Invalid listener");
   if (peerOnly === true) {
     if (labUnsafe !== true || role === "unified" || !isIP(host) || host.includes("%") ||
-        ["::", "0.0.0.0"].includes(host)) throw Error("Invalid lab listener");
+        host === "0.0.0.0") throw Error("Invalid lab listener");
+    // Reject aliases so bind, bracketed Host and serialized Origin agree.
+    // IPv4-mapped unspecified is a wildcard even in canonical hex form.
+    if (isIP(host) === 6) {
+      const canonical = new URL("http://[" + host + "]").hostname.slice(1, -1);
+      if (host !== canonical || canonical === "::" || canonical === "::ffff:0:0") {
+        throw Error("Invalid lab listener");
+      }
+    }
   } else if (peerOnly !== false || !["127.0.0.1", "::1", "localhost"].includes(host)) {
     throw Error("Control requires loopback");
   }

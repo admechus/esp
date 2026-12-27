@@ -137,3 +137,18 @@ test("bounded headers, concurrency, abort recovery and deadline", { timeout: 200
   slow.destroy();
   assert.equal((await send("GET /health")).status, 200);
 });
+
+test("lab addresses require canonical explicit IPs, without binding", () => {
+  for (const role of ["agent", "relay"]) {
+    const check = host => checkBind({ role, host, peerOnly: true, labUnsafe: true });
+    for (const host of ["127.0.0.1", "192.0.2.1", "::1", "2001:db8::1", "::ffff:c000:201"]) {
+      assert.equal(check(host), host);
+    }
+    const invalid = ["0.0.0.0", "127.1", "192.000.2.1", "::", "0:0:0:0:0:0:0:0", "0:0::0",
+      "::0", "::ffff:0.0.0.0", "::ffff:0000:0000", "::ffff:0:0", "2001:0DB8::1",
+      "2001:db8:0:0:0:0:0:1", "[::1]", "fe80::1%eth0"];
+    assert.deepEqual(invalid.filter(host => {
+      try { check(host); return true; } catch { return false; }
+    }), []);
+  }
+});
