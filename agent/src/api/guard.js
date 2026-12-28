@@ -1,3 +1,4 @@
+import { sessions } from "./session.js";
 import { createServer } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
@@ -63,6 +64,7 @@ export function classify(role, method, path, peerOnly = false) {
   if (method === "GET" && path === "/health") return "probe";
   if (method === "POST" && peer[role].includes(path)) return "peer";
   if (peerOnly) return null;
+  if (role !== "relay" && method === "POST" && ["/auth/login", "/auth/logout"].includes(path)) return "auth";
   if (method === "GET") {
     if (role === "unified" && path === "/ready") return "probe";
     if (role !== "relay" && ["/", "/ui/app.js", "/ui/app.css"].includes(path)) return "static";
@@ -99,16 +101,19 @@ function deny(res, status) {
 
 const maxBytes = 1024 * 1024;
 
-async function readJson(req) {
+async function readJson(req, limit, auth) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > maxBytes) return null;
+    if (size > limit) return null;
     chunks.push(chunk);
   }
   if (!size) return {};
-  const body = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks)));
+  const source = new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks));
+  // Check the raw shape too. JSON.parse alone collapses duplicate keys.
+  if (auth && !/^\s*\{\s*(?:"secret"\s*:\s*"(?:[^"\\]|\\.)*"\s*)?\}\s*$/.test(source)) throw Error("Invalid login");
+  const body = JSON.parse(source);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw Error("Invalid JSON object");
   return body;
 }
@@ -121,7 +126,7 @@ async function readJson(req) {
  * Use a distinct call with peerOnly and labUnsafe for a lab peer listener.
  */
 export async function listenGuarded({
-  role, host = "127.0.0.1", port = 0, peerOnly = false, labUnsafe = false, provision
+  role, host = "127.0.0.1", port = 0, peerOnly = false, labUnsafe = false, verify, provision
 }, dispatch) {
   const bind = checkBind({ role, host, peerOnly, labUnsafe });
   if (!Number.isInteger(port) || port < 0 || port > 65535 || typeof dispatch !== "function") {
@@ -130,6 +135,7 @@ export async function listenGuarded({
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from("Bearer " + token);
   if (!peerOnly) await provision(token);
+  const browser = sessions(verify);
   let active = 0;
   const server = createServer({
     requireHostHeader: false, maxHeaderSize: 8192, headersTimeout: 5000,
@@ -153,19 +159,39 @@ export async function listenGuarded({
       if (!plane) return deny(res, 404);
       if (req.url.includes("?") && !(role === "relay" && path === "/relay/queue" &&
           url.searchParams.size === 1 && url.searchParams.has("targetAgent"))) return deny(res, 400);
+      const auth = plane === "auth";
+      if (auth && !fields.origin) return deny(res, 403);
+      if (plane === "peer" && fields.authorization) return deny(res, 401);
+      const actual = Buffer.from(headers.authorization ?? "");
       if (plane === "control") {
-        const actual = Buffer.from(headers.authorization ?? "");
         if (fields.authorization?.length !== 1 || actual.length !== expected.length ||
-            !timingSafeEqual(actual, expected)) return deny(res, 401);
+            (!timingSafeEqual(actual, expected) && !browser.accept(actual))) return deny(res, 401);
       }
       let body;
       if (method === "POST") {
         if (fields["content-type"]?.length !== 1 || fields["content-encoding"] ||
             !/^application\/json(?:;\s*charset=utf-8)?$/i.test(headers["content-type"])) return deny(res, 415);
-        if (Number(headers["content-length"]) > maxBytes) return deny(res, 413);
-        body = await readJson(req);
+        if (auth && headers["content-type"] !== "application/json") return deny(res, 415);
+        const limit = auth ? 1024 : maxBytes;
+        if (Number(headers["content-length"]) > limit) return deny(res, 413);
+        try {
+          body = await readJson(req, limit, auth);
+        } catch {
+          return deny(res, auth ? 401 : 400);
+        }
         if (!body) return deny(res, 413);
       } else if (fields["transfer-encoding"] || Number(headers["content-length"])) return deny(res, 400);
+      if (auth) {
+        let result = { ok: true };
+        if (path === "/auth/login") {
+          if (fields.authorization || typeof body.secret !== "string") return deny(res, 401);
+          result = browser.login(body.secret);
+          if (result.status) return deny(res, result.status);
+        } else if (Object.keys(body).length || fields.authorization?.length !== 1 ||
+                   !browser.accept(actual, true)) return deny(res, 401);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify(result));
+      }
       if (plane === "probe") {
         res.writeHead(200, { "Content-Type": "application/json", "Content-Length": 11 });
         return res.end('{"ok":true}');

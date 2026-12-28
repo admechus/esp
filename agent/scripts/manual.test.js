@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -21,7 +22,7 @@ test("both consoles include masked manual entry and logout", () => {
 });
 
 
-function browser(folder, origin, send = fetch) {
+function browser(folder, origin, send = (url, options) => fetch(url, { ...options, headers: { ...options.headers, Origin: origin } })) {
   const source = read(folder + "/app.js");
   const nodes = {}, storage = new Map();
   const document = { getElementById(id) {
@@ -34,7 +35,7 @@ function browser(folder, origin, send = fetch) {
   const end = source.indexOf('\n});', source.indexOf('field.addEventListener("keydown"', begin));
   vm.runInContext(source.slice(begin, end + 4) +
     '\nasync function loadState() { return fetchJson("/app/state"); }\n' +
-    source.slice(source.lastIndexOf('lockConsole("Enter the token for')), context);
+    source.slice(source.lastIndexOf('lockConsole("Enter the launch secret for')), context);
   return { ...context, nodes, storage, async enter(value) {
     nodes["access-token"].value = value;
     await nodes["access-submit"].click();
@@ -46,6 +47,7 @@ const post = data => ({ method: "POST", headers: { "Content-Type": "application/
 
 for (const folder of ["ui", "unified-ui"]) test(folder + " actual helper paths and no replay", async () => {
   const origin = "http://127.0.0.1:8888";
+  const secret = randomBytes(24).toString("hex");
   const token = "d".repeat(64);
   let denied = false, mutations = 0;
   const b = browser(folder, origin, async (url, options) => {
@@ -53,12 +55,18 @@ for (const folder of ["ui", "unified-ui"]) test(folder + " actual helper paths a
     assert(!url.href.includes(token));
     assert.equal(options.redirect, "error");
     assert.equal(options.mode, "same-origin");
+    assert(!url.href.includes(secret));
+    if (url.pathname === "/auth/login") {
+      assert(!options.headers.Authorization && JSON.parse(options.body).secret === secret);
+      return Response.json({ token });
+    }
     assert(options.headers.Authorization === "Bearer " + token);
+    if (url.pathname === "/auth/logout") return Response.json({ ok: true });
     if (options.method === "POST") mutations++;
     return new Response('{"ok":true}', { status: denied ? 401 : 200 });
   });
   assert(b.nodes.access.open);
-  await b.enter(token);
+  await b.enter(secret);
   assert(!b.nodes.access.open);
   const calls = [...read(folder + "/app.js").matchAll(/fetchJson\("([^"]+)"/g)];
   assert.equal(calls.length, folder === "ui" ? 10 : 15);
@@ -71,9 +79,9 @@ for (const folder of ["ui", "unified-ui"]) test(folder + " actual helper paths a
   await assert.rejects(b.fetchJson(calls[1][1], post()));
   assert(b.nodes.access.open && !b.storage.size);
   denied = false;
-  await b.enter(token);
+  await b.enter(secret);
   assert.equal(mutations, calls.length);
-  b.nodes.logout.click();
+  await b.nodes.logout.click();
   assert(!b.storage.size && b.nodes.access.open);
   assert(!JSON.stringify(b.nodes).includes(token));
 });
@@ -122,16 +130,17 @@ test("supervised mock stack with actual CLI, authenticated send, read and pull",
   const pins = {}, children = [];
   let output = "";
   t.mock.method(console, "log", (...args) => { output += args.join(" "); });
-  const done = supervise(definitions, "background", stop.signal, (file, args, opts) => {
+  const secret = randomBytes(24).toString("hex");
+  const done = supervise(definitions, "windows", stop.signal, (file, args, opts) => {
     assert(!Object.keys(opts.env).some(key => /^ESP_.*TOKEN$/i.test(key)));
     const child = fork(file, args, { ...opts, cwd: root, execArgv: ["--import", stub],
-      stdio: ["ignore", "pipe", "pipe", "ipc"] });
+      stdio: [opts.stdio[0], "pipe", "pipe", "ipc"] });
     children.push(child);
     child.stdout.on("data", chunk => output += chunk);
     child.stderr.on("data", chunk => output += chunk);
     child.on("message", pin => { pins[pin.role] = pin; });
     return child;
-  });
+  }, () => secret);
   done.catch(() => {});
   try {
     for (let i = 0; i < 200 && !pins.unified; i++) await delay(30);
@@ -139,12 +148,12 @@ test("supervised mock stack with actual CLI, authenticated send, read and pull",
     const b = browser("unified-ui", pins.unified.origin);
     await b.enter(pins.sender.token);
     assert(!b.storage.size);
-    await b.enter(pins.unified.token);
+    await b.enter(secret);
     assert(!b.nodes.access.open);
     const a = browser("ui", pins.receiver.origin);
-    await a.enter(pins.receiver.token);
+    await a.enter(secret);
     const sender = browser("ui", pins.sender.origin);
-    await sender.enter(pins.sender.token);
+    await sender.enter(secret);
     for (const agent of [a, sender]) await agent.fetchJson("/identity/remember-self", post({}));
     const intro = await a.fetchJson("/envelopes/text", post({ text: "intro", save: true }));
     const imported = await fetch(pins.sender.origin + "/envelopes/import", {
@@ -161,6 +170,9 @@ test("supervised mock stack with actual CLI, authenticated send, read and pull",
     assert(state.services.sender.state.receipts.some(r => r.status === "read_remote"));
     const captured = [output, JSON.stringify(state), JSON.stringify(children.map(c => c.spawnargs)),
       ...readdirSync(root, { recursive: true }).filter(f => f.endsWith(".json")).map(f => readFileSync(join(root, f), "utf8"))];
+    for (const value of [secret, ...sender.storage.values(), ...a.storage.values(), ...b.storage.values()]) {
+      assert(captured.every(s => !s.includes(value)));
+    }
     for (const { token } of Object.values(pins)) assert(captured.every(s => !s.includes(token)));
   } finally {
     stop.abort();
@@ -240,5 +252,5 @@ test("launcher has no persisted scripts, token output or PID-based control", () 
   assert.doesNotMatch(script, /Stop-Process|Set-Content|Start-Process|Set-Clipboard|_TOKEN/i);
   assert(script.includes("stack.js"));
   assert.equal(privateConsole("background"), false);
-  if (!process.stdout.isTTY || process.platform === "win32") assert.equal(privateConsole("windows"), false);
+  if (!process.stdout.isTTY || !process.stdin.isTTY || !process.stderr.isTTY) assert.equal(privateConsole("windows"), false);
 });

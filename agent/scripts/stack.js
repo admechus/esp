@@ -1,7 +1,7 @@
 import { fork } from "node:child_process";
 import { createServer } from "node:net";
-import { readFileSync, readlinkSync } from "node:fs";
-import { createInterface } from "node:readline";
+import { validSecret } from "../src/api/session.js";
+import { emitKeypressEvents } from "node:readline";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { localClient } from "../src/api/listeners.js";
@@ -9,33 +9,56 @@ import { localClient } from "../src/api/listeners.js";
 const roles = ["sender", "receiver", "relay", "unified"];
 const commands = ["serve", "serve", "serve-relay", "serve-unified"];
 
-// A pseudo-terminal, a PowerShell host or a redirected stream cannot establish
-// that the display is private. Only accept the active Linux virtual console.
+// No credential display, even on an interactive console.
 export function privateConsole(mode) {
+  return mode === "windows" && !!(process.stdin.isTTY && process.stdout.isTTY &&
+    process.stderr.isTTY && process.stdin.readable && process.stdin.setRawMode);
+}
+
+async function prompt(mode, signal) {
+  if (!privateConsole(mode)) return undefined;
+  const input = process.stdin;
+  const wasRaw = input.isRaw;
+  const chars = [];
+  input.setRawMode(true);
   try {
-    if (mode !== "windows" || process.platform !== "linux" || !process.stdin.isTTY ||
-        !process.stdout.isTTY || !process.stderr.isTTY || !process.stdin.readable ||
-        typeof process.stdin.setRawMode !== "function") return false;
-    const tty = readlinkSync("/proc/self/fd/0");
-    const stat = readFileSync("/proc/self/stat", "utf8").split(") ").at(-1).split(" ");
-    return /^\/dev\/tty[1-9]\d*$/.test(tty) && stat[2] === stat[5] &&
-      tty === "/dev/" + readFileSync("/sys/class/tty/tty0/active", "utf8").trim() &&
-      [1, 2].every(fd => readlinkSync("/proc/self/fd/" + fd) === tty);
-  } catch {
-    return false;
+    emitKeypressEvents(input);
+    console.log("Enter a fresh password-manager secret for all consoles (20–128 characters, max 128 UTF-8 bytes). Input hidden.");
+    return await new Promise((resolve, reject) => {
+      function finish(value) {
+        input.off("keypress", keypress).off("end", cancel).off("error", cancel);
+        signal.removeEventListener("abort", cancel);
+        if (validSecret(value)) resolve(value);
+        else reject(Error("Invalid launch input"));
+      }
+      const cancel = () => finish();
+      function keypress(text, key) {
+        if (key?.name === "return" || key?.name === "enter") return finish(chars.join(""));
+        if (key?.name === "backspace") return void chars.pop();
+        if (!text || key?.ctrl || key?.meta || chars.length >= 128) return cancel();
+        chars.push(text);
+      }
+      input.on("keypress", keypress).once("end", cancel).once("error", cancel);
+      signal.addEventListener("abort", cancel, { once: true });
+      if (signal.aborted) cancel();
+    });
+  } finally {
+    chars.fill("");
+    input.pause();
+    input.setRawMode(wasRaw);
   }
 }
 
 // Definitions contain only nonsecret CLI arguments. Authentication comes from
 // each newly forked process, never from a probe, PID file or existing listener.
-export async function supervise(definitions, mode, signal, launch = fork) {
+export async function supervise(definitions, mode, signal, launch = fork, ask = prompt) {
   const children = [];
   const pins = {};
   const stop = new AbortController();
   const abort = () => stop.abort();
   const failed = () => Error("Stack unavailable");
   signal.addEventListener("abort", abort, { once: true });
-  let input;
+  let secret;
   try {
     if (definitions.length !== 4 || new Set(definitions.map(d => d.Port)).size !== 4) throw failed();
     for (const [i, d] of definitions.entries()) {
@@ -46,6 +69,8 @@ export async function supervise(definitions, mode, signal, launch = fork) {
       await once(probe, "listening");
       await new Promise(resolve => probe.close(resolve));
     }
+    secret = await ask(mode, signal);
+    if (secret !== undefined && !validSecret(secret)) throw failed();
     for (const d of definitions) {
       if (signal.aborted || stop.signal.aborted) throw failed();
       const env = { ...process.env };
@@ -53,10 +78,18 @@ export async function supervise(definitions, mode, signal, launch = fork) {
         if (/^ESP_.*(TOKEN|ORIGIN|CODE)$/i.test(key) || /^NODE_(OPTIONS|DEBUG|V8_COVERAGE)$/i.test(key)) delete env[key];
       }
       const args = [...d.Command.slice(2), "--control-ipc", "--supervised"];
+      const login = !!secret && d.Name !== "relay";
+      if (login) args.push("--login-stdin");
       const child = launch(fileURLToPath(new URL("../src/cli.js", import.meta.url)), args,
-        { env, execArgv: [], windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+        { env, execArgv: [], windowsHide: true, stdio: [login ? "pipe" : "ignore", "ignore", "ignore", "ipc"] });
       children.push({ child, done: new Promise(resolve => child.once("close", resolve)) });
       child.on("error", abort).once("exit", abort).once("disconnect", abort);
+      if (login) {
+        const frame = Buffer.alloc(2 + Buffer.byteLength(secret));
+        frame.writeUInt16BE(frame.length - 2);
+        frame.write(secret, 2);
+        child.stdin.on("error", abort).end(frame, () => frame.fill(0));
+      }
       if (d.Name === "unified") child.send({ credentials: pins }, error => {
         if (error) abort();
       });
@@ -69,25 +102,15 @@ export async function supervise(definitions, mode, signal, launch = fork) {
     }
     if (stop.signal.aborted) throw failed();
     for (const role of roles) console.log(role, pins[role].origin);
-    if (privateConsole(mode)) {
-      console.log("Only on a private unrecorded console type show followed by a role. Type stop to end.");
-      input = createInterface({ input: process.stdin });
-      input.on("close", abort);
-      input.on("line", line => {
-        if (line === "stop") return abort();
-        const role = /^show (sender|receiver|unified)$/.exec(line)?.[1];
-        if (role && !stop.signal.aborted && privateConsole(mode)) {
-          process.stdout.write(role + "\n" + pins[role].token + "\n");
-        }
-      });
-    } else console.log("Tokens hidden. No verified interactive display.");
+    console.log(secret ? "Sign in with the launch secret." : "Service only. Browser login disabled.");
+    secret = undefined;
     await once(stop.signal, "abort");
     if (!signal.aborted && children.some(({ child }) => !child.connected)) throw failed();
   } catch {
     throw failed();
   } finally {
     signal.removeEventListener("abort", abort);
-    input?.close();
+    secret = undefined;
     for (const { child } of children.reverse()) {
       if (child.pid && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }

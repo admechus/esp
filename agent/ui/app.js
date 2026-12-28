@@ -67,7 +67,7 @@ const elements = {
   rememberSelf: document.getElementById("remember-self")
 };
 
-const sessionKey = "esp-ui";
+const sessionKey = "esp-session-ui";
 const access = document.getElementById("access");
 const field = document.getElementById("access-token");
 const submit = document.getElementById("access-submit");
@@ -126,27 +126,53 @@ async function unlockConsole() {
     access.close();
     logout.hidden = false;
   } catch {
-    lockConsole("Could not sign in. Check the console address and token.");
+    lockConsole("Could not sign in. Check the console address and launch secret.");
   } finally {
     submit.disabled = false;
   }
 }
 
 access.addEventListener("cancel", event => event.preventDefault());
-logout.addEventListener("click", () => {
+async function authenticate(path, body, token) {
+  if (consoleLink(location.origin) === "#" || !["/auth/login", "/auth/logout"].includes(path)) {
+    throw Error("Invalid console");
+  }
+  const response = await fetch(new URL(path, location.origin), {
+    method: "POST", mode: "same-origin", redirect: "error", cache: "no-store", credentials: "omit",
+    headers: { "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }) },
+    body: JSON.stringify(body)
+  });
+  if (!response.ok) throw Error("Access denied");
+  return response.json();
+}
+
+logout.addEventListener("click", async () => {
+  const token = sessionStorage.getItem(sessionKey);
   sessionStorage.removeItem(sessionKey);
-  lockConsole("Signed out.");
-  location.reload();
-});
-submit.addEventListener("click", () => {
-  const token = field.value;
-  field.value = "";
-  if (!/^[a-f0-9]{64}$/.test(token)) return lockConsole("Enter a valid session token.");
+  lockConsole("Signing out.");
+  submit.disabled = true;
   try {
-    sessionStorage.setItem(sessionKey, token);
-    return unlockConsole();
+    await authenticate("/auth/logout", {}, token);
+    location.reload();
   } catch {
-    lockConsole("Session storage unavailable.");
+    lockConsole("Tab cleared. Server sign-out could not be confirmed.");
+    submit.disabled = false;
+  }
+});
+submit.addEventListener("click", async () => {
+  const secret = field.value;
+  field.value = "";
+  if (submit.disabled) return;
+  submit.disabled = true;
+  try {
+    const { token } = await authenticate("/auth/login", { secret });
+    if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) throw Error("Invalid session");
+    sessionStorage.setItem(sessionKey, token);
+    await unlockConsole();
+  } catch {
+    lockConsole("Sign-in failed. Check the launch secret or try again later.");
+  } finally {
+    submit.disabled = false;
   }
 });
 field.addEventListener("keydown", event => {
@@ -1054,7 +1080,7 @@ elements.deliverBundleForm.addEventListener("submit", handleDeliverBundle);
 elements.importBundleForm.addEventListener("submit", handleImportBundle);
 elements.transportHistoryList.addEventListener("click", handleTransportHistoryClick);
 
-lockConsole("Enter the token for " + location.origin);
+lockConsole("Enter the launch secret for " + location.origin);
 try {
   if (sessionStorage.getItem(sessionKey)) void unlockConsole();
 } catch {

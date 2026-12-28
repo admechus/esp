@@ -1,3 +1,4 @@
+import { readFrame } from "./api/session.js";
 #!/usr/bin/env node
 import { once } from "node:events";
 
@@ -133,6 +134,10 @@ function parseArgs(argv) {
     if (token === "--file") {
       options.filePath = rest[index + 1] ?? null;
       index += 1;
+      continue;
+    }
+    if (token === "--login-stdin") {
+      options.loginStdin = true;
       continue;
     }
     if (token === "--supervised") {
@@ -324,6 +329,9 @@ async function main() {
     const [message] = await once(process, "message", { signal: AbortSignal.timeout(15000) });
     for (const role of ["sender", "receiver", "relay"]) credentials[role] = message.credentials[role];
   }
+  if (args.loginStdin && (!args.supervised || !["serve", "serve-unified"].includes(args.command) ||
+      process.stdin.isTTY)) throw Error("Private supervisor input required");
+  const verify = args.loginStdin ? await readFrame(process.stdin) : undefined;
   const provision = args.controlIpc ? (token, origin) => new Promise((resolve, reject) => {
     const role = args.command === "serve" ? args.agentName : args.command === "serve-relay" ? "relay" : "unified";
     process.send({ token, origin, ...(args.supervised ? { role } : {}) }, error => error ? reject(error) : resolve());
@@ -453,7 +461,7 @@ async function main() {
     }
     case "serve": {
       const server = createAgentApiServer({
-        provision, labPeer: args.labPeer,
+        verify, provision, labPeer: args.labPeer,
         runtime,
         deviceOptions: args,
         host: args.host,
@@ -535,7 +543,7 @@ async function main() {
             syncIntervalMs: args.syncIntervalMs
           });
       const server = createUnifiedClientServer({
-        provision, credentials,
+        verify, provision, credentials,
         host: args.host,
         port: args.listenPort,
         shellName: config.shellName,
