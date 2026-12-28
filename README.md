@@ -193,7 +193,10 @@ Build on the finished identity-token base before any mesh work:
 
 Project-local ESP environment helpers live in [tools/README.md](C:/Users/Keal/Documents/Codex/2026-05-14/esp/tools/README.md).
 
-For day-to-day lab work, the full local stack can now be managed through [tools/lab-stack.ps1](C:/Users/Keal/Documents/Codex/2026-05-14/esp/tools/lab-stack.ps1), including `sender`, `receiver`, `relay`, and the unified shell.
+Use the [local lab stack guide](tools/README.md#local-lab-stack) to start
+sender, receiver, relay and Unified under one supervisor with
+[lab-stack.ps1](tools/lab-stack.ps1). For browser login, use an interactive
+terminal and the hidden launch prompt. Stop with Ctrl+C in the same console.
 
 
 ## Architecture docs
