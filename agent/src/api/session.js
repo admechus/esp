@@ -32,7 +32,7 @@ export async function readFrame(input, timeout = 5000) {
     }
     if (!size) return undefined;
     if (size < 2 || frame.readUInt16BE() !== size - 2) throw Error("Invalid launch frame");
-    return verifier(new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(frame.subarray(2)));
+    return verifier(new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(frame.subarray(2, size)));
   } finally {
     clearTimeout(timer);
     frame.fill(0);

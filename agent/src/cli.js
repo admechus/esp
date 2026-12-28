@@ -1,5 +1,5 @@
-import { readFrame } from "./api/session.js";
 #!/usr/bin/env node
+import { readFrame } from "./api/session.js";
 import { once } from "node:events";
 
 import { createAgentApiServer } from "./api/server.js";

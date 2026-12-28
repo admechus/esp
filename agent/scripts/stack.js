@@ -32,10 +32,15 @@ async function prompt(mode, signal) {
         else reject(Error("Invalid launch input"));
       }
       const cancel = () => finish();
+      let invalid = false;
       function keypress(text, key) {
-        if (key?.name === "return" || key?.name === "enter") return finish(chars.join(""));
+        if (key?.name === "return" || key?.name === "enter") return finish(invalid ? undefined : chars.join(""));
         if (key?.name === "backspace") return void chars.pop();
-        if (!text || key?.ctrl || key?.meta || chars.length >= 128) return cancel();
+        if (key?.ctrl && key.name === "c") return cancel();
+        if (!text || key?.ctrl || key?.meta || chars.length >= 128) {
+          invalid = true;
+          return;
+        }
         chars.push(text);
       }
       input.on("keypress", keypress).once("end", cancel).once("error", cancel);

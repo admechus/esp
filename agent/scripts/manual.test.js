@@ -132,6 +132,8 @@ test("supervised mock stack with actual CLI, authenticated send, read and pull",
   t.mock.method(console, "log", (...args) => { output += args.join(" "); });
   const secret = randomBytes(24).toString("hex");
   const done = supervise(definitions, "windows", stop.signal, (file, args, opts) => {
+    assert(!JSON.stringify([args, opts.env]).includes(secret));
+    assert.equal(args.includes("--login-stdin"), args[0] !== "serve-relay");
     assert(!Object.keys(opts.env).some(key => /^ESP_.*TOKEN$/i.test(key)));
     const child = fork(file, args, { ...opts, cwd: root, execArgv: ["--import", stub],
       stdio: [opts.stdio[0], "pipe", "pipe", "ipc"] });
@@ -154,6 +156,18 @@ test("supervised mock stack with actual CLI, authenticated send, read and pull",
     await a.enter(secret);
     const sender = browser("ui", pins.sender.origin);
     await sender.enter(secret);
+    const [browserToken] = sender.storage.values();
+    for (const pin of [pins.receiver, pins.unified]) {
+      const response = await fetch(pin.origin + "/app/state", { headers: { Authorization: "Bearer " + browserToken } });
+      assert.equal(response.status, 401);
+    }
+    // Cool down the sender while both browser and Unified IPC clients use it.
+    for (let i = 0; i <= 5; i++) {
+      const response = await fetch(pins.sender.origin + "/auth/login", {
+        ...post({ secret: "wrong" }), headers: { Origin: pins.sender.origin, "Content-Type": "application/json" }
+      });
+      assert.equal(response.status, i < 5 ? 401 : 429);
+    }
     for (const agent of [a, sender]) await agent.fetchJson("/identity/remember-self", post({}));
     const intro = await a.fetchJson("/envelopes/text", post({ text: "intro", save: true }));
     const imported = await fetch(pins.sender.origin + "/envelopes/import", {
@@ -174,6 +188,10 @@ test("supervised mock stack with actual CLI, authenticated send, read and pull",
       assert(captured.every(s => !s.includes(value)));
     }
     for (const { token } of Object.values(pins)) assert(captured.every(s => !s.includes(token)));
+    await sender.nodes.logout.click();
+    assert.equal((await fetch(pins.sender.origin + "/app/state", {
+      headers: { Authorization: "Bearer " + browserToken }
+    })).status, 401);
   } finally {
     stop.abort();
     await done;
@@ -245,6 +263,9 @@ test("redirects cannot carry a session to another listener", async t => {
   const b = browser("ui", "http://127.0.0.1:" + redirect.address().port);
   await b.enter("b".repeat(64));
   assert(b.nodes.access.open && !reached);
+  b.storage.set("esp-session-ui", "b".repeat(64));
+  await assert.rejects(b.fetchJson("/app/state"));
+  assert(!reached);
 });
 
 test("launcher has no persisted scripts, token output or PID-based control", () => {
