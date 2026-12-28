@@ -14,14 +14,37 @@ param(
     [string]$RelayName = "gateway-alpha",
     [string]$ShellName = "unified-client",
     [ValidateSet("windows", "background")]
-    [string]$LaunchMode = "windows"
+    [string]$LaunchMode = "windows",
+    [ValidateNotNullOrEmpty()]
+    [string]$NodeExecutable
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$nodeExe = (Get-Command node.exe -ErrorAction Stop).Source
+$nodeExe = $null
+if ($Action -eq "start") {
+    $requirement = "Node.js 24.2.0 or newer is required. Use -NodeExecutable with the full path to a trusted node.exe."
+    try {
+        if ($PSBoundParameters.ContainsKey("NodeExecutable")) {
+            if ($NodeExecutable -notmatch '^[A-Za-z]:[\\/]') { throw $requirement }
+            $item = Get-Item -LiteralPath $NodeExecutable -ErrorAction Stop
+            if ($item.PSIsContainer -or $item.Name -ne "node.exe") { throw $requirement }
+            $nodeExe = $item.FullName
+        } else {
+            $nodeExe = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+        }
+        $runtime = & $nodeExe --version
+        if ($LASTEXITCODE -ne 0 -or $runtime -isnot [string] -or
+            $runtime -notmatch '^v\d+\.\d+\.\d+$' -or
+            [version]$runtime.Substring(1) -lt [version]"24.2.0") {
+            throw $requirement
+        }
+    } catch {
+        throw $requirement
+    }
+}
 
 function Get-RoleDefinitions {
     $cliPath = Join-Path $projectRoot "agent\src\cli.js"

@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { fork } from "node:child_process";
 import { createServer } from "node:net";
 import { validSecret } from "../src/api/session.js";
@@ -123,7 +124,21 @@ export async function supervise(definitions, mode, signal, launch = fork, ask = 
   }
 }
 
-if (import.meta.main) {
+function isEntry() {
+  if (import.meta.main !== undefined) return import.meta.main;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+const [major, minor] = process.versions.node.split(".").map(Number);
+const direct = isEntry();
+if (direct && !(major > 24 || (major === 24 && minor >= 2))) {
+  console.error("Node.js 24.2.0 or newer is required. Run with a supported node executable.");
+  process.exitCode = 1;
+} else if (direct) {
   const stop = new AbortController();
   for (const event of ["SIGINT", "SIGTERM"]) process.on(event, () => stop.abort());
   try {
