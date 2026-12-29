@@ -7,6 +7,13 @@
     <link rel="stylesheet" href="/ui/app.css">
   </head>
   <body>
+    <dialog id="access" aria-labelledby="access-title">
+      <h2 id="access-title">Unified console</h2>
+      <p id="access-status" role="status">Enter the launch secret.</p>
+      <label>Launch secret <input type="password" id="access-token" autocomplete="off" maxlength="128" autofocus></label>
+      <button type="button" id="access-submit">Sign in</button>
+    </dialog>
+    <button type="button" id="logout" hidden>Sign out</button>
     <div class="app-shell">
       <aside class="sidebar">
         <div class="sidebar-brand">
@@ -175,7 +182,7 @@
                 </div>
               </dl>
               <div class="service-actions">
-                <a id="sender-link" class="button button-secondary button-small" href="#" target="_blank" rel="noreferrer">Open Sender</a>
+                <a id="sender-link" class="button button-secondary button-small" href="#" target="_blank" rel="noopener noreferrer">Open Sender</a>
               </div>
             </section>
 
@@ -206,7 +213,7 @@
                 </div>
               </dl>
               <div class="service-actions">
-                <a id="receiver-link" class="button button-secondary button-small" href="#" target="_blank" rel="noreferrer">Open Receiver</a>
+                <a id="receiver-link" class="button button-secondary button-small" href="#" target="_blank" rel="noopener noreferrer">Open Receiver</a>
               </div>
             </section>
           </div>
@@ -237,7 +244,7 @@
                 </div>
               </dl>
               <div class="service-actions">
-                <a id="relay-link" class="button button-secondary button-small" href="#" target="_blank" rel="noreferrer">Open Relay</a>
+                <a id="relay-link" class="button button-secondary button-small" href="#" target="_blank" rel="noopener noreferrer">Open Relay</a>
               </div>
             </section>
 
@@ -412,9 +419,9 @@
                 </div>
               </div>
               <div class="service-actions diagnostics-links">
-                <a id="diag-sender-link" class="button button-secondary button-small" href="#" target="_blank" rel="noreferrer">Open Sender</a>
-                <a id="diag-receiver-link" class="button button-secondary button-small" href="#" target="_blank" rel="noreferrer">Open Receiver</a>
-                <a id="diag-relay-link" class="button button-secondary button-small" href="#" target="_blank" rel="noreferrer">Open Relay</a>
+                <a id="diag-sender-link" class="button button-secondary button-small" href="#" target="_blank" rel="noopener noreferrer">Open Sender</a>
+                <a id="diag-receiver-link" class="button button-secondary button-small" href="#" target="_blank" rel="noopener noreferrer">Open Receiver</a>
+                <a id="diag-relay-link" class="button button-secondary button-small" href="#" target="_blank" rel="noopener noreferrer">Open Relay</a>
               </div>
             </section>
           </div>

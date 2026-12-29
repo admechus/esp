@@ -80,7 +80,7 @@ Start the API:
 node src/cli.js serve --port COM9 --listen 8787 --agent-name sender --remote-url http://127.0.0.1:8788
 ```
 
-Then open:
+Standalone services have browser login disabled. For interactive access, use the [supervised launcher](../tools/README.md#local-lab-stack) and open the address it prints. The default sender address is
 
 ```text
 http://127.0.0.1:8787/
@@ -222,7 +222,7 @@ Current envelope flow:
 - return relay and delivery receipt ids for relay-backed transport
 - if relay cannot reach the target agent, leave the message in `queued_relay` until a later pull drains the relay queue
 
-## R14-2 transitional HTTP access
+## Local HTTP access
 
 Each control listener binds only to loopback. Use the configured host and actual
 port, including brackets for IPv6. GET /health and Unified GET /ready expose
@@ -231,9 +231,48 @@ GET /app/state. Unified derives services.*.health from the protected service,
 agent, relay, transport, remoteUrl, targetAgent, lanPresence, sync and device
 fields. Queue deletion requires the running authenticated relay.
 
-Browser authentication and launcher handoff are deferred to R14-3. The static
-pages still load, but their unauthenticated data requests fail closed. There
-is no automatic login, credential file, or token exchange endpoint.
+### Manual sign-in and supervision
+
+Start the [local lab stack](../tools/README.md#local-lab-stack) in a private,
+interactive terminal with Node.js 24.2.0 or newer. The default
+`-LaunchMode windows` requires a TTY for input, output and errors to enable
+browser login. Background mode or redirection runs service-only.
+
+1. Wait for the hidden prompt. Enter one fresh password-manager-generated
+   launch secret for this run, 20–128 characters and at most 128 UTF-8 bytes.
+   Length alone does not guarantee strength. Avoid repeated patterns and
+   predictable sequences. Anyone with this secret can sign in to all three
+   browser roles during the run.
+2. Open only the printed loopback URLs of your running stack. Enter the launch
+   secret in the masked field for sender, receiver or Unified. Relay has no
+   browser login. **Never display or enter a service bearer.** Each listener
+   has a separate internal bearer for trusted clients.
+3. Each successful `POST /auth/login` issues a random session token for that
+   listener. The tab keeps only this token in origin-scoped `sessionStorage`.
+   Sign out before leaving. `POST /auth/logout` revokes that session only.
+   If sign-out cannot be confirmed, the tab clears its token but the session
+   may remain valid. A 401 clears the session locally. Signing in refreshes
+   state without replaying an action. Check the result before retrying.
+
+Each listener allows eight sessions and evicts the oldest on the ninth login.
+Sessions expire after 30 minutes without authenticated requests (polling
+counts), after 12 hours total, or on restart.
+
+The first four consecutive login failures incur no delay. The fifth starts
+a two-second cooldown, doubling on each further verified failure up to
+60 seconds. During cooldown, login returns 429 without checking the secret.
+Twenty verified failures in a rolling ten minutes lock login for 15 minutes,
+even with the correct secret. Success resets only the consecutive count.
+Cooldown can space failures too far apart to reach the rolling threshold.
+These limits affect new logins only. Existing sessions and service clients
+continue working.
+
+The supervisor sends the launch secret through private child stdin before
+the browser roles listen. Each keeps an in-memory keyed verifier. Same-user
+memory inspection is outside this protection. The launcher never opens a
+browser automatically or puts credentials in URLs, arguments, files, logs
+or the clipboard. Close tabs when stopping the stack with Ctrl+C in the
+owning console. Start again with a fresh secret to restart.
 
 Trusted Node supervisors may supply provision(token, origin) to the API
 factories or fork the CLI with --control-ipc and receive {token, origin}

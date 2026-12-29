@@ -52,25 +52,55 @@ Run `esptool` with the same environment:
 .\tools\esptool.ps1 --chip esp32s3 version
 ```
 
-Run the local lab stack without retyping every role command:
+## Local lab stack
+
+Use a private interactive PowerShell terminal from the repository root.
+Check the lab device and port defaults below before starting. The launcher
+requires Node.js 24.2.0 or newer and checks the first `node.exe` on PATH.
 
 ```powershell
-.\tools\lab-stack.ps1 -Action start
-.\tools\lab-stack.ps1 -Action status
-.\tools\lab-stack.ps1 -Action restart
-.\tools\lab-stack.ps1 -Action stop
+.\tools\lab-stack.ps1 -Action start -LaunchMode windows
 ```
 
-By default, `start` and `restart` open separate PowerShell windows for each role, which is the most reliable mode for this lab on Windows. If you want the hidden background variant, pass `-LaunchMode background`.
+To select an existing trusted executable, replace the placeholder with its
+absolute local path and use this command instead. No installation or system
+PATH change is required.
 
-By default this manages:
+```powershell
+.\tools\lab-stack.ps1 -Action start -NodeExecutable 'C:\path\to\node.exe'
+```
+
+One supervisor stays in the owning console. It checks all four ports, starts
+fresh children and stops its own stack if a role fails. It never adopts an
+existing listener or saves PID files or role logs.
+
+In the default `windows` mode, keep stdin, stdout and stderr attached to an
+interactive TTY. Wait for the hidden prompt and enter one fresh strong launch
+secret for this run. Open the printed sender, receiver or Unified URL manually
+and enter that same secret in the masked field. Never enter a service bearer.
+See [manual sign-in and supervision](../agent/README.md#manual-sign-in-and-supervision)
+for session limits and logout. The launcher does not open a browser, save
+credentials, pass them on the command line, log them or use the clipboard.
+
+With `-LaunchMode background` or redirected streams, browser login is disabled.
+The supervisor still stays attached. In a second console, inspect status with
+
+```powershell
+.\tools\lab-stack.ps1 -Action status
+```
+
+Status only observes listeners. It cannot establish ownership. Press Ctrl+C
+in the owning console to stop. To restart, wait for shutdown and run start
+again. Separate stop and restart actions are refused.
+
+Default lab roles
 
 - `sender` on `COM9` / `127.0.0.1:8787`
 - `receiver` on `COM8` / `127.0.0.1:8788`
 - `relay` on `127.0.0.1:8790`
 - `unified shell` on `127.0.0.1:8796`
 
-It stores its PID metadata and logs under `tools/runtime/`.
+These are laboratory defaults. Verify hardware separately before use.
 
 ## Local Overrides
 

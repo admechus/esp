@@ -132,14 +132,123 @@ const sectionMeta = {
   }
 };
 
-async function fetchJson(url, options) {
-  const response = await fetch(url, options);
-  const payload = await response.json();
-  if (!response.ok || payload.ok === false) {
-    throw new Error(payload.error ?? `Request failed: ${response.status}`);
-  }
-  return payload;
+const sessionKey = "esp-session-unified-ui";
+const access = document.getElementById("access");
+const field = document.getElementById("access-token");
+const submit = document.getElementById("access-submit");
+const logout = document.getElementById("logout");
+const statusLine = document.getElementById("access-status");
+const consolePaths = new Set(["/app/state",
+  "/actions/send",
+  "/actions/pull",
+  "/actions/queue-delete",
+  "/actions/mark-read",
+  "/actions/pull-all",
+  "/actions/test-output",
+  "/actions/discovery-refresh",
+  "/actions/apply-bindings",
+  "/actions/clear-applied-plan",
+  "/actions/adopt-live-bindings",
+  "/actions/reconcile-live-state",
+  "/actions/clear-conflicting-bindings",
+  "/actions/bind-candidate",
+  "/actions/unbind-candidate"]);
+
+function consoleLink(value) {
+  return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):[1-9]\d{0,4}$/.test(value)
+    && Number(value.split(":").at(-1)) <= 65535 ? value : "#";
 }
+
+function lockConsole(message) {
+  field.value = "";
+  logout.hidden = true;
+  statusLine.textContent = message;
+  if (!access.open) access.showModal();
+}
+
+async function fetchJson(url, options = {}) {
+  if (!consolePaths.has(url) || consoleLink(location.origin) === "#" ||
+      (options.method ?? "GET") !== (url === "/app/state" ? "GET" : "POST")) {
+    throw Error("Invalid console destination");
+  }
+  const token = sessionStorage.getItem(sessionKey);
+  if (!token) throw Error("Sign in required");
+  const response = await fetch(new URL(url, location.origin), {
+    ...options, mode: "same-origin", redirect: "error", cache: "no-store",
+    headers: { ...options.headers, Authorization: "Bearer " + token }
+  });
+  if (sessionStorage.getItem(sessionKey) !== token) throw Error("Session changed");
+  if (response.status === 401) {
+    sessionStorage.removeItem(sessionKey);
+    lockConsole("Session expired or token rejected. Sign in again.");
+    throw Error("Sign in required");
+  }
+  if (!response.ok) throw Error("Request failed " + response.status);
+  const data = await response.json();
+  if (data.ok === false || sessionStorage.getItem(sessionKey) !== token) throw Error("Request failed");
+  return data;
+}
+
+async function unlockConsole() {
+  submit.disabled = true;
+  try {
+    await loadState();
+    access.close();
+    logout.hidden = false;
+  } catch {
+    lockConsole("Could not sign in. Check the console address and launch secret.");
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+access.addEventListener("cancel", event => event.preventDefault());
+async function authenticate(path, body, token) {
+  if (consoleLink(location.origin) === "#" || !["/auth/login", "/auth/logout"].includes(path)) {
+    throw Error("Invalid console");
+  }
+  const response = await fetch(new URL(path, location.origin), {
+    method: "POST", mode: "same-origin", redirect: "error", cache: "no-store", credentials: "omit",
+    headers: { "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }) },
+    body: JSON.stringify(body)
+  });
+  if (!response.ok) throw Error("Access denied");
+  return response.json();
+}
+
+logout.addEventListener("click", async () => {
+  const token = sessionStorage.getItem(sessionKey);
+  sessionStorage.removeItem(sessionKey);
+  lockConsole("Signing out.");
+  submit.disabled = true;
+  try {
+    await authenticate("/auth/logout", {}, token);
+    location.reload();
+  } catch {
+    lockConsole("Tab cleared. Server sign-out could not be confirmed.");
+    submit.disabled = false;
+  }
+});
+submit.addEventListener("click", async () => {
+  const secret = field.value;
+  field.value = "";
+  if (submit.disabled) return;
+  submit.disabled = true;
+  try {
+    const { token } = await authenticate("/auth/login", { secret });
+    if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) throw Error("Invalid session");
+    sessionStorage.setItem(sessionKey, token);
+    await unlockConsole();
+  } catch {
+    lockConsole("Sign-in failed. Check the launch secret or try again later.");
+  } finally {
+    submit.disabled = false;
+  }
+});
+field.addEventListener("keydown", event => {
+  if (event.key === "Enter") submit.click();
+});
+
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -559,8 +668,8 @@ function renderSender() {
   elements.senderKeyId.textContent = senderState?.identity?.keyId ?? "-";
   elements.senderOutboxCount.textContent = String(senderState?.outbox?.length ?? 0);
   elements.senderReceiptsCount.textContent = String(senderState?.receipts?.length ?? 0);
-  elements.senderLink.href = state.shell?.links?.sender ?? "#";
-  elements.diagSenderLink.href = state.shell?.links?.sender ?? "#";
+  elements.senderLink.href = consoleLink(state.shell?.links?.sender);
+  elements.diagSenderLink.href = consoleLink(state.shell?.links?.sender);
 }
 
 function renderReceiver() {
@@ -572,8 +681,8 @@ function renderReceiver() {
   elements.receiverKeyId.textContent = receiverState?.identity?.keyId ?? "-";
   elements.receiverInboxCount.textContent = String(receiverState?.messages?.length ?? 0);
   elements.receiverReceiptsCount.textContent = String(receiverState?.receipts?.length ?? 0);
-  elements.receiverLink.href = state.shell?.links?.receiver ?? "#";
-  elements.diagReceiverLink.href = state.shell?.links?.receiver ?? "#";
+  elements.receiverLink.href = consoleLink(state.shell?.links?.receiver);
+  elements.diagReceiverLink.href = consoleLink(state.shell?.links?.receiver);
 }
 
 function renderRelay() {
@@ -585,8 +694,8 @@ function renderRelay() {
   elements.relayName.textContent = relayState?.relay?.name ?? "-";
   elements.relayTransferCount.textContent = String(relayState?.transfers?.length ?? 0);
   elements.relayQueueCount.textContent = String(pendingCount);
-  elements.relayLink.href = state.shell?.links?.relay ?? "#";
-  elements.diagRelayLink.href = state.shell?.links?.relay ?? "#";
+  elements.relayLink.href = consoleLink(state.shell?.links?.relay);
+  elements.diagRelayLink.href = consoleLink(state.shell?.links?.relay);
 }
 
 function renderRoleMap() {
@@ -2068,6 +2177,9 @@ elements.bindingHintsList.addEventListener("click", handleDiscoveryClick);
 elements.lifecyclePlanList.addEventListener("click", handleLifecyclePlanClick);
 elements.roleMapList.addEventListener("click", handleRoleMapClick);
 
-loadState().catch((error) => {
-  setPanel(elements.composerSendResult, escapeHtml(error.message), true);
-});
+lockConsole("Enter the launch secret for " + location.origin);
+try {
+  if (sessionStorage.getItem(sessionKey)) void unlockConsole();
+} catch {
+  lockConsole("Session storage unavailable.");
+}

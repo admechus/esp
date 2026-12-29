@@ -67,7 +67,7 @@ function buildDeviceOptions(baseOptions, body = {}) {
 export function createAgentApiServer({
   runtime,
   deviceOptions = {},
-  provision,
+  provision, verify,
   labPeer,
   host = "127.0.0.1",
   port = 8787
@@ -120,7 +120,7 @@ export function createAgentApiServer({
     }
   }
 
-  const server = listeners({ role: "agent", host, port, provision, labPeer },
+  const server = listeners({ role: "agent", host, port, provision, verify, labPeer },
     async (request, response) => {
       const { path: pathname, method } = request;
       if (method === "GET" && (await sendFile(response, pathname))) {

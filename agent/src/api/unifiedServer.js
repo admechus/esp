@@ -881,7 +881,7 @@ function buildLifecyclePlan({ shellName, mode, manageable, roleBindings, discove
 }
 
 export function createUnifiedClientServer({
-  provision,
+  provision, verify,
   credentials = {},
   presenceFactory = createLanPresenceListener,
   discoverPorts = discoverWindowsEspPorts,
@@ -1517,7 +1517,7 @@ export function createUnifiedClientServer({
     };
   }
 
-  const server = listeners({ role: "unified", host, port, provision, labPeer },
+  const server = listeners({ role: "unified", host, port, provision, verify, labPeer },
     async (request, response) => {
       const { path: pathname, method } = request;
       if (method === "GET" && (await sendFile(response, pathname))) {

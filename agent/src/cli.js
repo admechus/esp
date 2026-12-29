@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { readFrame } from "./api/session.js";
+import { once } from "node:events";
 
 import { createAgentApiServer } from "./api/server.js";
 import { createRelayApiServer } from "./api/relayServer.js";
@@ -132,6 +134,14 @@ function parseArgs(argv) {
     if (token === "--file") {
       options.filePath = rest[index + 1] ?? null;
       index += 1;
+      continue;
+    }
+    if (token === "--login-stdin") {
+      options.loginStdin = true;
+      continue;
+    }
+    if (token === "--supervised") {
+      options.supervised = true;
       continue;
     }
     if (token === "--control-ipc") {
@@ -304,6 +314,10 @@ function parseArgs(argv) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (args.supervised) {
+    if (!args.controlIpc || !process.connected) throw Error("Supervisor required");
+    process.once("disconnect", () => process.exit(1));
+  }
   const credentials = {};
   for (const role of ["sender", "receiver", "relay"]) {
     const prefix = "ESP_" + role.toUpperCase();
@@ -311,8 +325,16 @@ async function main() {
     delete process.env[prefix + "_ORIGIN"];
     delete process.env[prefix + "_TOKEN"];
   }
+  if (args.supervised && args.command === "serve-unified") {
+    const [message] = await once(process, "message", { signal: AbortSignal.timeout(15000) });
+    for (const role of ["sender", "receiver", "relay"]) credentials[role] = message.credentials[role];
+  }
+  if (args.loginStdin && (!args.supervised || !["serve", "serve-unified"].includes(args.command) ||
+      process.stdin.isTTY)) throw Error("Private supervisor input required");
+  const verify = args.loginStdin ? await readFrame(process.stdin) : undefined;
   const provision = args.controlIpc ? (token, origin) => new Promise((resolve, reject) => {
-    process.send({ token, origin }, error => error ? reject(error) : resolve());
+    const role = args.command === "serve" ? args.agentName : args.command === "serve-relay" ? "relay" : "unified";
+    process.send({ token, origin, ...(args.supervised ? { role } : {}) }, error => error ? reject(error) : resolve());
   }) : undefined;
   const runtime = createAgentRuntime({
     stateDir: args.stateDir,
@@ -439,7 +461,7 @@ async function main() {
     }
     case "serve": {
       const server = createAgentApiServer({
-        provision, labPeer: args.labPeer,
+        verify, provision, labPeer: args.labPeer,
         runtime,
         deviceOptions: args,
         host: args.host,
@@ -521,7 +543,7 @@ async function main() {
             syncIntervalMs: args.syncIntervalMs
           });
       const server = createUnifiedClientServer({
-        provision, credentials,
+        verify, provision, credentials,
         host: args.host,
         port: args.listenPort,
         shellName: config.shellName,

@@ -6,7 +6,7 @@ export function originOf(host, port) {
 }
 
 // Publish credentials only after successful binds. Close both on any failure.
-export function listeners({ role, host, port, labPeer, provision }, dispatch) {
+export function listeners({ role, host, port, labPeer, provision, verify }, dispatch) {
   checkBind({ role, host });
   if (labPeer) checkBind({ role, host: labPeer.host, peerOnly: true, labUnsafe: true });
   let local, peer;
@@ -20,7 +20,7 @@ export function listeners({ role, host, port, labPeer, provision }, dispatch) {
       if (local) throw Error("Already listening");
       let secret;
       try {
-        local = await listenGuarded({ role, host, port, provision: token => { secret = token; } }, dispatch);
+        local = await listenGuarded({ role, host, port, verify, provision: token => { secret = token; } }, dispatch);
         if (labPeer) {
           console.warn("Unsafe laboratory peer HTTP enabled without peer authentication");
           peer = await listenGuarded({ role, peerOnly: true, labUnsafe: true,

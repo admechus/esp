@@ -14,24 +14,35 @@ param(
     [string]$RelayName = "gateway-alpha",
     [string]$ShellName = "unified-client",
     [ValidateSet("windows", "background")]
-    [string]$LaunchMode = "windows"
+    [string]$LaunchMode = "windows",
+    [ValidateNotNullOrEmpty()]
+    [string]$NodeExecutable
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$runtimeRoot = Join-Path $PSScriptRoot "runtime"
-$metadataPath = Join-Path $runtimeRoot "lab-stack.json"
-$logDir = Join-Path $runtimeRoot "logs"
-$powerShellExe = Join-Path $PSHOME "powershell.exe"
-$nodeExe = (Get-Command node.exe -ErrorAction Stop).Source
-
-function Ensure-Directory {
-    param([Parameter(Mandatory = $true)][string]$Path)
-
-    if (-not (Test-Path $Path)) {
-        New-Item -ItemType Directory -Path $Path -Force | Out-Null
+$nodeExe = $null
+if ($Action -eq "start") {
+    $requirement = "Node.js 24.2.0 or newer is required. Use -NodeExecutable with the full path to a trusted node.exe."
+    try {
+        if ($PSBoundParameters.ContainsKey("NodeExecutable")) {
+            if ($NodeExecutable -notmatch '^[A-Za-z]:[\\/]') { throw $requirement }
+            $item = Get-Item -LiteralPath $NodeExecutable -ErrorAction Stop
+            if ($item.PSIsContainer -or $item.Name -ne "node.exe") { throw $requirement }
+            $nodeExe = $item.FullName
+        } else {
+            $nodeExe = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+        }
+        $runtime = & $nodeExe --version
+        if ($LASTEXITCODE -ne 0 -or $runtime -isnot [string] -or
+            $runtime -notmatch '^v\d+\.\d+\.\d+$' -or
+            [version]$runtime.Substring(1) -lt [version]"24.2.0") {
+            throw $requirement
+        }
+    } catch {
+        throw $requirement
     }
 }
 
@@ -51,8 +62,6 @@ function Get-RoleDefinitions {
             Url = $senderUrl
             HealthUrl = "$senderUrl/health"
             ProbeUrl = "$senderUrl/health"
-            OutLog = Join-Path $logDir "sender.out.log"
-            ErrLog = Join-Path $logDir "sender.err.log"
             Command = @(
                 $nodeExe,
                 $cliPath,
@@ -72,8 +81,6 @@ function Get-RoleDefinitions {
             Url = $receiverUrl
             HealthUrl = "$receiverUrl/health"
             ProbeUrl = "$receiverUrl/health"
-            OutLog = Join-Path $logDir "receiver.out.log"
-            ErrLog = Join-Path $logDir "receiver.err.log"
             Command = @(
                 $nodeExe,
                 $cliPath,
@@ -93,8 +100,6 @@ function Get-RoleDefinitions {
             Url = $relayUrl
             HealthUrl = "$relayUrl/health"
             ProbeUrl = "$relayUrl/health"
-            OutLog = Join-Path $logDir "relay.out.log"
-            ErrLog = Join-Path $logDir "relay.err.log"
             Command = @(
                 $nodeExe,
                 $cliPath,
@@ -112,8 +117,6 @@ function Get-RoleDefinitions {
             Url = "http://$BindHost`:$UnifiedPort"
             HealthUrl = "http://$BindHost`:$UnifiedPort/health"
             ProbeUrl = "http://$BindHost`:$UnifiedPort/ready"
-            OutLog = Join-Path $logDir "unified.out.log"
-            ErrLog = Join-Path $logDir "unified.err.log"
             Command = @(
                 $nodeExe,
                 $cliPath,
@@ -128,30 +131,11 @@ function Get-RoleDefinitions {
     )
 }
 
-function Read-Metadata {
-    if (-not (Test-Path $metadataPath)) {
-        return @{}
-    }
-
-    try {
-        return (Get-Content -Path $metadataPath -Raw | ConvertFrom-Json -AsHashtable)
-    } catch {
-        return @{}
-    }
-}
-
-function Write-Metadata {
-    param([Parameter(Mandatory = $true)][hashtable]$Metadata)
-
-    Ensure-Directory -Path $runtimeRoot
-    $Metadata | ConvertTo-Json -Depth 6 | Set-Content -Path $metadataPath -Encoding UTF8
-}
-
 function Test-Health {
     param([Parameter(Mandatory = $true)][string]$Url)
 
     try {
-        $response = Invoke-RestMethod -Uri $Url -Method Get -TimeoutSec 4
+        $response = Invoke-RestMethod -Uri $Url -Method Get -TimeoutSec 4 -MaximumRedirection 0
         return [PSCustomObject]@{
             Ok = [bool]$response.ok
             Payload = $response
@@ -182,138 +166,9 @@ function Get-PortListenerPid {
     return $null
 }
 
-function Stop-RoleProcess {
-    param(
-        [Parameter(Mandatory = $true)][string]$Name,
-        [Parameter(Mandatory = $true)][int]$Port,
-        [hashtable]$Metadata
-    )
-
-    $pidToStop = $null
-    if ($Metadata.ContainsKey($Name) -and $Metadata[$Name].ContainsKey("Pid")) {
-        $pidToStop = [int]$Metadata[$Name].Pid
-    }
-
-    if (-not $pidToStop) {
-        $pidToStop = Get-PortListenerPid -Port $Port
-    }
-
-    if ($pidToStop) {
-        try {
-            Stop-Process -Id $pidToStop -Force -ErrorAction Stop
-        } catch {
-        }
-    }
-}
-
-function Start-RoleProcess {
-    param(
-        [Parameter(Mandatory = $true)]$Definition,
-        [Parameter(Mandatory = $true)][hashtable]$Metadata
-    )
-
-    $probeUrl = if ($Definition.PSObject.Properties.Name -contains "ProbeUrl" -and $Definition.ProbeUrl) {
-        $Definition.ProbeUrl
-    } else {
-        $Definition.HealthUrl
-    }
-
-    $currentHealth = Test-Health -Url $probeUrl
-    if ($currentHealth.Ok) {
-        $Metadata[$Definition.Name] = @{
-            Name = $Definition.Name
-            Pid = Get-PortListenerPid -Port $Definition.Port
-            Port = $Definition.Port
-            Url = $Definition.Url
-            HealthUrl = $Definition.HealthUrl
-            OutLog = $Definition.OutLog
-            ErrLog = $Definition.ErrLog
-            Status = "already-running"
-            UpdatedAt = (Get-Date).ToString("o")
-        }
-        return
-    }
-
-    Stop-RoleProcess -Name $Definition.Name -Port $Definition.Port -Metadata $Metadata
-
-    if (Test-Path $Definition.OutLog) {
-        Remove-Item -LiteralPath $Definition.OutLog -Force
-    }
-    if (Test-Path $Definition.ErrLog) {
-        Remove-Item -LiteralPath $Definition.ErrLog -Force
-    }
-
-    $process = $null
-    $launchScriptPath = Join-Path $runtimeRoot ("launch-" + $Definition.Name + ".ps1")
-    $commandParts = $Definition.Command | ForEach-Object {
-        "'" + ($_ -replace "'", "''") + "'"
-    }
-    $useDetachedWrapper = ($LaunchMode -eq "background")
-    $launchCommand = if ($useDetachedWrapper) {
-        "& " + ($commandParts -join " ") + " 1>> '$($Definition.OutLog -replace "'", "''")' 2>> '$($Definition.ErrLog -replace "'", "''")'"
-    } else {
-        "& " + ($commandParts -join " ")
-    }
-    $launchScript = @(
-        "Set-Location '$($projectRoot -replace "'", "''")'"
-        $launchCommand
-    ) -join [Environment]::NewLine
-    Set-Content -Path $launchScriptPath -Value $launchScript -Encoding UTF8
-
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $powerShellExe
-    $psi.Arguments = if ($useDetachedWrapper) {
-        "-NoProfile -ExecutionPolicy Bypass -File `"$launchScriptPath`""
-    } else {
-        "-NoExit -NoProfile -ExecutionPolicy Bypass -File `"$launchScriptPath`""
-    }
-    $psi.WorkingDirectory = $projectRoot
-    $psi.UseShellExecute = $true
-    $psi.WindowStyle = if ($useDetachedWrapper) { "Hidden" } else { "Normal" }
-
-    $process = New-Object System.Diagnostics.Process
-    $process.StartInfo = $psi
-    [void]$process.Start()
-
-    $deadline = if ($Definition.Name -eq "unified") {
-        (Get-Date).AddSeconds(30)
-    } else {
-        (Get-Date).AddSeconds(20)
-    }
-    $healthy = $false
-    do {
-        Start-Sleep -Milliseconds 500
-        $health = Test-Health -Url $probeUrl
-        if ($health.Ok) {
-            $healthy = $true
-            break
-        }
-    } while ((Get-Date) -lt $deadline)
-
-    $Metadata[$Definition.Name] = @{
-        Name = $Definition.Name
-        Pid = $process.Id
-        Port = $Definition.Port
-        Url = $Definition.Url
-        HealthUrl = $Definition.HealthUrl
-        OutLog = $Definition.OutLog
-        ErrLog = $Definition.ErrLog
-        Status = if ($healthy) { "running" } else { "starting-timeout" }
-        UpdatedAt = (Get-Date).ToString("o")
-    }
-
-    if (-not $healthy) {
-        if ($LaunchMode -eq "background") {
-            throw "Role '$($Definition.Name)' did not become healthy in time. Check $($Definition.OutLog) and $($Definition.ErrLog)."
-        }
-        throw "Role '$($Definition.Name)' did not become healthy in time. Inspect its PowerShell window."
-    }
-}
-
 function Get-StackStatus {
     param(
-        [Parameter(Mandatory = $true)]$Definitions,
-        [Parameter(Mandatory = $true)][hashtable]$Metadata
+        [Parameter(Mandatory = $true)]$Definitions
     )
 
     $rows = foreach ($definition in $Definitions) {
@@ -324,55 +179,34 @@ function Get-StackStatus {
         }
         $health = Test-Health -Url $probeUrl
         $portPid = Get-PortListenerPid -Port $definition.Port
-        $meta = if ($Metadata.ContainsKey($definition.Name)) { $Metadata[$definition.Name] } else { $null }
         [PSCustomObject]@{
             Role = $definition.Name
             Port = $definition.Port
-            PID = if ($portPid) { $portPid } elseif ($meta) { $meta.Pid } else { $null }
+            PID = $portPid
             Health = if ($health.Ok) { "ok" } else { "down" }
             Url = $definition.Url
-            OutLog = $definition.OutLog
         }
     }
 
     $rows | Format-Table -AutoSize
 }
 
-Ensure-Directory -Path $runtimeRoot
-Ensure-Directory -Path $logDir
-
 $definitions = Get-RoleDefinitions
-$metadata = Read-Metadata
-
-switch ($Action) {
-    "start" {
-        foreach ($definition in $definitions) {
-            Start-RoleProcess -Definition $definition -Metadata $metadata
-        }
-        Write-Metadata -Metadata $metadata
-        Get-StackStatus -Definitions $definitions -Metadata $metadata
-    }
-    "stop" {
-        foreach ($definition in ($definitions | Sort-Object Port -Descending)) {
-            Stop-RoleProcess -Name $definition.Name -Port $definition.Port -Metadata $metadata
-        }
-        $metadata = @{}
-        Write-Metadata -Metadata $metadata
-        Get-StackStatus -Definitions $definitions -Metadata $metadata
-    }
-    "restart" {
-        foreach ($definition in ($definitions | Sort-Object Port -Descending)) {
-            Stop-RoleProcess -Name $definition.Name -Port $definition.Port -Metadata $metadata
-        }
-        Start-Sleep -Seconds 1
-        $metadata = @{}
-        foreach ($definition in $definitions) {
-            Start-RoleProcess -Definition $definition -Metadata $metadata
-        }
-        Write-Metadata -Metadata $metadata
-        Get-StackStatus -Definitions $definitions -Metadata $metadata
-    }
-    "status" {
-        Get-StackStatus -Definitions $definitions -Metadata $metadata
-    }
+if ($BindHost -ne "127.0.0.1") { throw "Only local IPv4 loopback is supported." }
+if ($Action -eq "status") {
+    Get-StackStatus -Definitions $definitions
+    return
+}
+if ($Action -ne "start") {
+    throw "Use Ctrl+C in the owning session to stop it. Start again for a fresh stack."
+}
+# Only public launch options cross argv. Never pass credentials through PowerShell.
+$plan = ConvertTo-Json -InputObject $definitions -Depth 5 -Compress
+$encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($plan))
+Push-Location $projectRoot
+try {
+    & $nodeExe (Join-Path $projectRoot "agent\scripts\stack.js") $encoded $LaunchMode
+    if ($LASTEXITCODE -ne 0) { throw "Stack stopped unexpectedly." }
+} finally {
+    Pop-Location
 }
